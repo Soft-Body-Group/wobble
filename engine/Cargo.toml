@@ -7,7 +7,7 @@ license = "GPL-3.0-or-later"
 [features]
 # Serde derives on the graph model (setup files) + plugin manifest parsing;
 # engine core stays serde-free.
-serde = ["dep:serde", "dep:serde_json"]
+serde = ["dep:serde"]
 # OpenDRT display transform. UPSTREAM IS GPLv3 (see src/viewtf/opendrt.rs) —
 # enabling this makes the resulting binary GPLv3. Off by default so a stock
 # build stays under this project's own licence.
@@ -21,7 +21,7 @@ movie = ["dep:ffmpeg-next"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"], optional = true }
-serde_json = { version = "1", optional = true }
+serde_json = "1"
 wgpu = { workspace = true }
 exr = { workspace = true }
 rayon = { workspace = true }
@@ -30,6 +30,10 @@ half = { workspace = true }
 bytemuck = { workspace = true }
 # .spz splat captures are gzip. Pure Rust (miniz_oxide); already in the lock.
 flate2 = "1"
+# The Model node: glTF / GLB in (MIT or Apache-2.0), and the matrices its
+# rigs are posed with. No image decoding: textures are not read.
+gltf = { version = "1.4", default-features = false, features = ["utils", "names", "extras"] }
+glam = "0.30"
 # .spz version 4 is zstd streams. Pure Rust, decode only.
 ruzstd = "0.8"
 pollster = { workspace = true }

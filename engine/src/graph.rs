@@ -70,6 +70,7 @@ pub use crate::nodes::planet::{PlanetMode, PlanetNoise, PlanetParams};
 pub use crate::nodes::sphere::SphereParams;
 pub use crate::nodes::plasma::PlasmaParams;
 pub use crate::nodes::splat::SplatParams;
+pub use crate::nodes::neon::{LampParams, ModelParams, NeonRenderParams};
 pub use crate::nodes::particles::{ParticlesParams, PNode};
 pub use crate::nodes::bokehkernel::BokehKernelParams;
 pub use crate::nodes::glintkernel::GlintKernelParams;
@@ -419,6 +420,14 @@ pub enum NodeKind {
     /// A 3D Gaussian splat capture (.ply / .spz) seen through a camera:
     /// the picture, then its depth. See [`crate::nodes::splat`].
     Splat(SplatParams),
+    /// A glTF model on the scene pipe, for a Neon Render.
+    /// See [`crate::nodes::neon`].
+    Model3D(ModelParams),
+    /// A point light on the scene pipe, for a Neon Render.
+    Lamp3D(LampParams),
+    /// Models drawn through a camera as dark glossy facets with glowing
+    /// edges: the picture, then its depth.
+    NeonRender(NeonRenderParams),
     /// A general 2D particle system simulated on the GPU: it owns a
     /// sub-graph of [`PNode`]s (emitters, forces, renders). See
     /// [`crate::nodes::particles`].
@@ -6656,6 +6665,8 @@ impl NodeKind {
             NodeKind::Sphere(_) => SphereParams::INPUTS,
             NodeKind::Plasma(_) => PlasmaParams::INPUTS,
             NodeKind::Splat(_) => SplatParams::INPUTS,
+            NodeKind::Model3D(_) | NodeKind::Lamp3D(_) => 0,
+            NodeKind::NeonRender(_) => NeonRenderParams::INPUTS,
             NodeKind::Particles(_) => ParticlesParams::INPUTS,
             NodeKind::ParticleNode(n) => n.inputs().len(),
             NodeKind::GenAiStep(op) => op.ports().len(),
@@ -7093,6 +7104,7 @@ impl NodeKind {
                 | NodeKind::LoopOut(_)
                 | NodeKind::Scene3D(_)
                 | NodeKind::Render3D(_)
+                | NodeKind::NeonRender(_)
                 | NodeKind::Blender(_)
                 // A plugin or subwob declares its ports; we cannot tell a
                 // plate from an element there, so its inputs stay peers.
@@ -7138,6 +7150,8 @@ impl NodeKind {
             NodeKind::Render3D(p) if p.lowered.is_none() => 2,
             // The same for a Splat (lowered by `nodes::splat::lower`).
             NodeKind::Splat(p) if p.depth_of.is_none() => 2,
+            // And a Neon Render (`nodes::neon::lower`).
+            NodeKind::NeonRender(p) if p.depth_of.is_none() => 2,
             _ => 1,
         }
     }
@@ -7318,8 +7332,15 @@ impl NodeKind {
                                     unwired, the default Camera"),
             NodeKind::Starfield(_) => s("a Camera to look through (a CameraTrack's, a file's, Blender's): \
                                         its rotation and lens drive the sky; unwired, the node's own"),
-            NodeKind::Scene3D(_) => s("a Camera, a Card or another Scene, gathered \
+            NodeKind::Scene3D(_) => s("a Camera, a Card, a Model, a Lamp or another Scene, gathered \
                                        into this one"),
+            NodeKind::NeonRender(_) => {
+                if input == crate::nodes::neon::CAMERA_PORT {
+                    s("the Camera to look through; unwired, the default Camera")
+                } else {
+                    s("what to draw: a Model, or a Blend 3D of Models and Lamps")
+                }
+            }
             NodeKind::Render3D(_) => {
                 if input == crate::nodes::render3d::CAMERA_PORT {
                     s("the Camera to render through")
@@ -7633,6 +7654,9 @@ impl NodeKind {
                 if input == crate::nodes::render3d::CAMERA_PORT { "camera" } else { "scene" }
             }
             NodeKind::Starfield(_) => "camera",
+            NodeKind::NeonRender(_) => {
+                if input == crate::nodes::neon::CAMERA_PORT { "camera" } else { "scene" }
+            }
             NodeKind::Splat(_) => "camera",
             NodeKind::Godrays(_) if input == crate::nodes::godrays::SOURCE_INPUT => "source",
             NodeKind::EdgeExtend(_) if input == crate::nodes::edgeextend::MATTE_INPUT => {
@@ -7808,6 +7832,7 @@ impl NodeKind {
             // A Roto's camera, the same (`crate::roto`).
             NodeKind::Spline(_) if input == 1 => return PortKind::Scene,
             // A Splat's camera, the same.
+            NodeKind::NeonRender(_) => return PortKind::Scene,
             NodeKind::Splat(_) => return PortKind::Scene,
             _ => {}
         }
@@ -7943,6 +7968,9 @@ impl NodeKind {
         if matches!(self, NodeKind::Splat(p) if p.depth_of.is_none()) && slot == 1 {
             return PortKind::Data;
         }
+        if matches!(self, NodeKind::NeonRender(p) if p.depth_of.is_none()) && slot == 1 {
+            return PortKind::Data;
+        }
         if let NodeKind::Blender(p) = self {
             if slot > 0 {
                 return match p.passes.get(slot - 1) {
@@ -8017,6 +8045,7 @@ impl NodeKind {
             NodeKind::Depth(_) => PortKind::Data,
             NodeKind::Prompt(_) => PortKind::Text,
             NodeKind::Camera3D(_) | NodeKind::Card3D(_) | NodeKind::Scene3D(_) => PortKind::Scene,
+            NodeKind::Model3D(_) | NodeKind::Lamp3D(_) => PortKind::Scene,
             // The lowered copy that keeps its depth.
             NodeKind::Render3D(p) if p.lowered.as_ref().is_some_and(|l| l.depth) => PortKind::Data,
             NodeKind::Flow(_) => PortKind::Vector,
@@ -8132,6 +8161,9 @@ impl NodeKind {
             NodeKind::Sphere(_) => SphereParams::NAME,
             NodeKind::Plasma(_) => PlasmaParams::NAME,
             NodeKind::Splat(_) => SplatParams::NAME,
+            NodeKind::Model3D(_) => ModelParams::NAME,
+            NodeKind::Lamp3D(_) => LampParams::NAME,
+            NodeKind::NeonRender(_) => NeonRenderParams::NAME,
             NodeKind::Particles(_) => ParticlesParams::NAME,
             NodeKind::ParticleNode(n) => n.name(),
             NodeKind::GenAiStep(op) => op.name(),
@@ -8373,6 +8405,9 @@ impl NodeKind {
             NodeKind::Sphere(p) => p.topo_tag(),
             NodeKind::Plasma(p) => p.topo_tag(),
             NodeKind::Splat(p) => p.topo_tag(),
+            NodeKind::Model3D(p) => p.topo_tag(),
+            NodeKind::Lamp3D(p) => p.topo_tag(),
+            NodeKind::NeonRender(p) => p.topo_tag(),
             NodeKind::Particles(p) => p.topo_tag(),
             // A particle node never reaches a comp graph's topology.
             NodeKind::ParticleNode(n) => 0x9A00 ^ n.topo_tag(),

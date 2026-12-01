@@ -12,6 +12,7 @@ pub mod planet;
 pub mod sphere;
 pub mod plasma;
 pub mod splat;
+pub mod neon;
 pub mod particles;
 pub mod bokehkernel;
 pub mod glintkernel;

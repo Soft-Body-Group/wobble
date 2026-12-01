@@ -32,6 +32,9 @@ pub enum Icon {
     Blank,
     Starfield,
     Splat,
+    Model3d,
+    Lamp3d,
+    NeonRender,
     Planet,
     Sphere,
     Plasma,
@@ -177,6 +180,9 @@ pub const NODES: &[Node] = &[
     n(Icon::Blank, "Blank", Slot::node_blank),
     n(Icon::Starfield, "Starfield", Slot::node_starfield),
     n(Icon::Splat, "Splat", Slot::node_splat),
+    n(Icon::Model3d, "Model", Slot::node_model3d),
+    n(Icon::Lamp3d, "Lamp", Slot::node_lamp3d),
+    n(Icon::NeonRender, "Neon Render", Slot::node_neon_render),
     n(Icon::Planet, "Planet", Slot::node_planet),
     n(Icon::Sphere, "Sphere", Slot::node_sphere),
     n(Icon::Plasma, "Plasma", Slot::node_plasma),
@@ -854,6 +860,9 @@ fn body(painter: &Painter, icon: Icon, sp: Pos2, r: f32, scale: f32, fill: Color
         Icon::Blank => blank(painter, sp, r, fill, stroke),
         Icon::Starfield => starfield(painter, sp, r, fill, stroke),
         Icon::Splat => splat(painter, sp, r, fill, stroke),
+        Icon::Model3d => model3d(painter, sp, r, fill, stroke),
+        Icon::Lamp3d => lamp3d(painter, sp, r, fill, stroke),
+        Icon::NeonRender => neon_render(painter, sp, r, fill, stroke),
         Icon::Planet => planet(painter, sp, r, fill, stroke),
         Icon::Sphere => sphere(painter, sp, r, fill, stroke),
         Icon::Plasma => plasma(painter, sp, r, fill, stroke),
@@ -1880,6 +1889,48 @@ fn splat(painter: &Painter, c: Pos2, r: f32, fill: Color32, stroke: Stroke) {
     ellipse(Pos2::new(c.x - r * 0.3, c.y + r * 0.25), r * 0.5, r * 0.32, 0.5, fill.gamma_multiply(0.55));
     ellipse(Pos2::new(c.x + r * 0.3, c.y + r * 0.1), r * 0.42, r * 0.42, 0.0, fill.gamma_multiply(0.75));
     ellipse(Pos2::new(c.x, c.y - r * 0.3), r * 0.55, r * 0.26, -0.4, fill);
+}
+
+/// `app/src/nodes/neon.rs` `model_glyph`.
+fn model3d(painter: &Painter, c: Pos2, r: f32, fill: Color32, stroke: Stroke) {
+    let hex: Vec<Pos2> = (0..6)
+        .map(|i| {
+            let a = (i as f32 + 0.5) * std::f32::consts::FRAC_PI_3;
+            c + Vec2::angled(a) * r * 0.9
+        })
+        .collect();
+    painter.add(egui::Shape::convex_polygon(hex.clone(), fill, stroke));
+    let ink = Stroke::new((r * 0.1).max(1.0), crate::theme::node_ink());
+    for k in [0, 2, 4] {
+        painter.line_segment([c, hex[k] + (c - hex[k]) * 0.12], ink);
+    }
+}
+
+/// `lamp_glyph`.
+fn lamp3d(painter: &Painter, c: Pos2, r: f32, fill: Color32, stroke: Stroke) {
+    painter.circle(c, r * 0.45, fill, stroke);
+    let ray = Stroke::new((r * 0.12).max(1.0), fill);
+    for i in 0..8 {
+        let d = Vec2::angled(i as f32 * std::f32::consts::FRAC_PI_4);
+        painter.line_segment([c + d * r * 0.62, c + d * r * 0.92], ray);
+    }
+}
+
+/// `render_glyph`.
+fn neon_render(painter: &Painter, c: Pos2, r: f32, fill: Color32, stroke: Stroke) {
+    let eye = c - Vec2::new(r * 0.6, 0.0);
+    let frame = egui::Rect::from_center_size(c + Vec2::new(r * 0.25, 0.0), Vec2::new(r * 0.9, r * 1.2));
+    painter.add(egui::Shape::convex_polygon(
+        vec![eye, frame.left_top(), frame.left_bottom()],
+        fill.gamma_multiply(0.5),
+        stroke,
+    ));
+    painter.rect(frame, r * 0.06, fill, stroke, egui::StrokeKind::Middle);
+    let ink = Stroke::new((r * 0.1).max(1.0), crate::theme::node_ink());
+    for k in 0..3 {
+        let a = -std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::TAU / 3.0;
+        painter.line_segment([frame.center(), frame.center() + Vec2::angled(a) * r * 0.36], ink);
+    }
 }
 
 /// `app/src/nodes/plasma.rs` `glyph`.

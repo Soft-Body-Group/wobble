@@ -38,6 +38,8 @@ pub mod textgpu;
 pub mod plasmagpu;
 pub mod splat;
 pub mod splatgpu;
+pub mod model3d;
+pub mod neongpu;
 pub mod particlegpu;
 pub mod invview;
 pub mod extract;

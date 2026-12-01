@@ -313,6 +313,10 @@ pub struct Compositor {
     /// only while the plan samples it.
     splat_raster: crate::splatgpu::SplatRaster,
     splat_layers: HashMap<crate::graph::NodeId, crate::splatgpu::SplatLayer>,
+    /// A Neon Render's layer (`neongpu`): its models drawn whenever the
+    /// scene moves.
+    neon_raster: crate::neongpu::NeonRaster,
+    neon_layers: HashMap<crate::graph::NodeId, crate::neongpu::NeonLayer>,
     /// A Particles node's simulation and layer (`particlegpu`).
     particle_raster: crate::particlegpu::ParticleRaster,
     particle_layers: HashMap<crate::graph::NodeId, crate::particlegpu::ParticleLayer>,
@@ -662,6 +666,7 @@ impl Compositor {
         let text_raster = crate::textgpu::TextRaster::new(&device);
         let plasma_raster = crate::plasmagpu::PlasmaRaster::new(&device);
         let splat_raster = crate::splatgpu::SplatRaster::new(&device);
+        let neon_raster = crate::neongpu::NeonRaster::new(&device);
         crate::splat::set_gpu_budget(
             (device.limits().max_storage_buffer_binding_size as u64).min(device.limits().max_buffer_size),
         );
@@ -715,6 +720,8 @@ impl Compositor {
             plasma_layers: HashMap::new(),
             splat_raster,
             splat_layers: HashMap::new(),
+            neon_raster,
+            neon_layers: HashMap::new(),
             particle_raster,
             particle_layers: HashMap::new(),
             geo_lit,
@@ -1578,6 +1585,41 @@ impl Compositor {
         }
     }
 
+    /// Keep one layer per Neon Render at the node's format, holding the
+    /// frame's scene; the encode draws it when dirty.
+    fn update_neon_layers(&mut self, graph: &Graph) {
+        let mut live = std::collections::HashSet::new();
+        let mut used = std::collections::HashSet::new();
+        for (id, kind) in &graph.nodes {
+            let NodeKind::NeonRender(p) = kind else { continue };
+            if p.depth_of.is_some() {
+                continue;
+            }
+            let Some((w, h)) = graph.format_of(*id).or_else(|| self.output_size()) else { continue };
+            let (w, h) = (w.max(1), h.max(1));
+            live.insert(*id);
+            if self.neon_layers.get(id).is_none_or(|l| l.width != w || l.height != h) {
+                self.neon_layers.insert(*id, self.neon_raster.make_layer(&self.device, w, h));
+                self.frame_bgs = None;
+            }
+            let scene = p.scene(w, h);
+            used.extend(scene.meshes.iter().map(|m| m.gen));
+            self.neon_raster.set(self.neon_layers.get_mut(id).unwrap(), scene);
+        }
+        let before = self.neon_layers.len();
+        self.neon_layers.retain(|id, _| live.contains(id));
+        if self.neon_layers.len() != before {
+            self.frame_bgs = None;
+        }
+        self.neon_raster.keep(&used);
+    }
+
+    /// How many times a Neon Render's layer has been drawn, for tests.
+    #[doc(hidden)]
+    pub fn neon_layer_draws(&self, id: crate::graph::NodeId) -> Option<u64> {
+        self.neon_layers.get(&id).map(|l| l.draws)
+    }
+
     /// A Splat node's layer, for tests: (dirty, times drawn, splats on the
     /// GPU).
     #[doc(hidden)]
@@ -2086,6 +2128,7 @@ impl Compositor {
         self.update_text_layers(graph);
         self.update_plasma_layers(graph);
         self.update_splat_layers(graph);
+        self.update_neon_layers(graph);
         self.update_particle_layers(graph);
         self.update_blender_layers(graph);
         let Some(compiled) = self.current.and_then(|h| self.pipelines.get(&h)) else {
@@ -2401,6 +2444,11 @@ impl Compositor {
             SourceBinding::Plasma(n) => self.plasma_layers.get(n).map(|l| &l.view).unwrap_or(&self.dummy.view),
             SourceBinding::Splat(n, depth) => self
                 .splat_layers
+                .get(n)
+                .map(|l| if *depth { &l.depth_view } else { &l.view })
+                .unwrap_or(&self.dummy.view),
+            SourceBinding::Neon(n, depth) => self
+                .neon_layers
                 .get(n)
                 .map(|l| if *depth { &l.depth_view } else { &l.view })
                 .unwrap_or(&self.dummy.view),
@@ -2726,6 +2774,27 @@ impl Compositor {
             for (id, layer) in self.splat_layers.iter_mut() {
                 if layer.dirty && used.contains(id) {
                     self.splat_raster.encode(encoder, layer);
+                }
+            }
+        }
+        // Neon layers whose scene moved, the same: only those sampled.
+        if self.neon_layers.values().any(|l| l.dirty) {
+            let plan = &self.pipelines[&hash].plan;
+            let used: std::collections::HashSet<crate::graph::NodeId> = plan
+                .main
+                .sources
+                .iter()
+                .chain(plan.blurs.iter().flat_map(|(_, _, s, aux)| {
+                    s.sources.iter().chain(aux.iter().flat_map(|a| a.sources.iter()))
+                }))
+                .filter_map(|b| match b {
+                    SourceBinding::Neon(n, _) => Some(*n),
+                    _ => None,
+                })
+                .collect();
+            for (id, layer) in self.neon_layers.iter_mut() {
+                if layer.dirty && used.contains(id) {
+                    self.neon_raster.encode(&self.device, &self.queue, encoder, layer);
                 }
             }
         }

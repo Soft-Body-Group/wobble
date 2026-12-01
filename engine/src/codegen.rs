@@ -167,6 +167,8 @@ pub enum SourceBinding {
     /// A Splat node's layer (`crate::splatgpu`) — (the node that draws,
     /// true for its depth target) — re-drawn when its uniform changes.
     Splat(NodeId, bool),
+    /// A Neon Render's layer (`crate::neongpu`), the same way round.
+    Neon(NodeId, bool),
     /// A loop's previous-iteration texture, named by the LoopIn's id. Inside
     /// the loop stage the compositor rebinds it per iteration (ping-pong);
     /// sampled anywhere else it resolves to the loop's finished result.
@@ -332,6 +334,8 @@ fn vec4_slots_for(kind: &NodeKind) -> usize {
         NodeKind::Sphere(_) => crate::graph::SphereParams::VEC4_SLOTS,
         NodeKind::Plasma(_) => crate::graph::PlasmaParams::VEC4_SLOTS,
         NodeKind::Splat(_) => crate::graph::SplatParams::VEC4_SLOTS,
+        NodeKind::Model3D(_) | NodeKind::Lamp3D(_) => 0,
+        NodeKind::NeonRender(_) => crate::graph::NeonRenderParams::VEC4_SLOTS,
         NodeKind::Particles(_) => crate::graph::ParticlesParams::VEC4_SLOTS,
         NodeKind::ParticleNode(_) | NodeKind::GenAiStep(_) | NodeKind::RotoNode(_) => 0,
         NodeKind::GlintKernel(_) => crate::graph::GlintKernelParams::VEC4_SLOTS,
@@ -1803,6 +1807,12 @@ impl<'e, 'a> Emit<'e, 'a> {
         format!("src{idx}")
     }
 
+    /// A Neon Render's layer (`SourceBinding::Neon`), as [`splat_layer`](Self::splat_layer).
+    pub fn neon_layer(&mut self, host: NodeId, depth: bool) -> String {
+        let idx = self.cx.bind(SourceBinding::Neon(host, depth));
+        format!("src{idx}")
+    }
+
     /// The node being emitted.
     pub fn node(&self) -> NodeId {
         self.node
@@ -2873,6 +2883,9 @@ fn emit(
         NodeKind::Sphere(p) => p.emit(&mut Emit::new(cx, node, tkey, pos, body, tmp, on_path)),
         NodeKind::Plasma(p) => p.emit(&mut Emit::new(cx, node, tkey, pos, body, tmp, on_path)),
         NodeKind::Splat(p) => p.emit(&mut Emit::new(cx, node, tkey, pos, body, tmp, on_path)),
+        NodeKind::Model3D(p) => p.emit(&mut Emit::new(cx, node, tkey, pos, body, tmp, on_path)),
+        NodeKind::Lamp3D(p) => p.emit(&mut Emit::new(cx, node, tkey, pos, body, tmp, on_path)),
+        NodeKind::NeonRender(p) => p.emit(&mut Emit::new(cx, node, tkey, pos, body, tmp, on_path)),
         NodeKind::Particles(p) => p.emit(&mut Emit::new(cx, node, tkey, pos, body, tmp, on_path)),
         NodeKind::ParticleNode(_) | NodeKind::GenAiStep(_) | NodeKind::RotoNode(_) => "vec4f(0.0)".into(),
         NodeKind::GlintKernel(p) => p.emit(&mut Emit::new(cx, node, tkey, pos, body, tmp, on_path)),
@@ -4624,6 +4637,9 @@ pub fn pack_params(graph: &Graph, layout: &ParamLayout, out_size: [f32; 2]) -> V
             }
             NodeKind::ParticleNode(_) => {}
             NodeKind::Splat(p) => p.pack(&mut v[base..base + crate::graph::SplatParams::VEC4_SLOTS * 4]),
+            NodeKind::NeonRender(p) => {
+                p.pack(&mut v[base..base + crate::graph::NeonRenderParams::VEC4_SLOTS * 4])
+            }
             NodeKind::Plasma(p) => {
                 p.pack_fmt(&mut v[base..base + crate::graph::PlasmaParams::VEC4_SLOTS * 4], graph.proxy_scale())
             }
@@ -5860,6 +5876,8 @@ mod node_pack_tests {
             NodeKind::Plasma(Default::default()),
             NodeKind::Splat(Default::default()),
             NodeKind::Splat(crate::graph::SplatParams { depth_of: Some(1), ..Default::default() }),
+            NodeKind::NeonRender(Default::default()),
+            NodeKind::NeonRender(crate::graph::NeonRenderParams { depth_of: Some(1), ..Default::default() }),
             NodeKind::LensFlare(Default::default()),
             NodeKind::LightLeak(Default::default()),
             NodeKind::Contrast(Default::default()),

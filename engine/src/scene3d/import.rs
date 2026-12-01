@@ -1,7 +1,7 @@
 //! Cameras and transforms from files, for the 3D cards nodes: a Camera or
 //! Card whose source is a file reads its pose here, per frame.
 //!
-//! Three formats, all text, all read in Rust with no library:
+//! Three text formats, read here with no library, and glTF ([`parse_gltf`]):
 //!
 //! - **JSON**, our own small schema ([`parse_json`] has it), the easy
 //!   target for an exporter script;
@@ -144,7 +144,7 @@ pub fn parse(path: &Path, text: &str) -> Result<SceneFile, String> {
         "usda" => parse_usda(text),
         "usd" | "usdc" | "usdz" => Err("binary USD is not read: save it as .usda".into()),
         "abc" => Err("Alembic is not read yet: send it through Blender, or export .usda or .json".into()),
-        _ => Err(format!("unknown scene file type .{ext} (json, chan, usda)")),
+        _ => Err(format!("unknown scene file type .{ext} (json, chan, usda, glb, gltf)")),
     }
 }
 
@@ -163,10 +163,61 @@ pub fn load(path: &str) -> Result<Arc<SceneFile>, String> {
             return Ok(f.clone());
         }
     }
+    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if ext == "glb" || ext == "gltf" {
+        let f = Arc::new(parse_gltf(&crate::model3d::read::open(&p)?)?);
+        cache.lock().unwrap().insert(p, (mtime, f.clone()));
+        return Ok(f);
+    }
     let text = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
     let f = Arc::new(parse(&p, &text)?);
     cache.lock().unwrap().insert(p, (mtime, f.clone()));
     Ok(f)
+}
+
+// ---------------------------------------------------------------- glTF
+
+/// A `.glb` / `.gltf`: its cameras, and every other named node as a
+/// transform, with all its clips playing, a key a frame at the rate they
+/// were baked at (24 when they do not say). glTF is in seconds; frame =
+/// seconds × that rate, which is Blender's own frame number.
+pub fn parse_gltf(file: &crate::model3d::read::File) -> Result<SceneFile, String> {
+    use crate::model3d::rig::ClipPick;
+    let (rig, _) = crate::model3d::read::read_rig(file, &mut Vec::new());
+    let fps = rig.baked_fps().unwrap_or(24.0);
+    let length = rig.clips.iter().map(|c| c.duration).fold(0.0f32, f32::max);
+    let mut out = SceneFile { fps: Some(fps), tracks: Vec::new() };
+    let mut lenses = Vec::new();
+    for node in file.gltf.nodes() {
+        let lens = node.camera().map(|c| match c.projection() {
+            // The back 36 mm across, where the file says the shape.
+            gltf::camera::Projection::Perspective(p) => {
+                let h = p.aspect_ratio().map_or(24.0, |a| 36.0 / a.max(1e-3));
+                let focal = 0.5 * h / (0.5 * p.yfov()).tan().max(1e-6);
+                Lens { focal, aperture: [36.0, h], near: p.znear(), far: p.zfar().unwrap_or(10000.0) }
+            }
+            gltf::camera::Projection::Orthographic(o) => {
+                Lens { focal: 50.0, aperture: [36.0, 24.0], near: o.znear(), far: o.zfar() }
+            }
+        });
+        let kind = if lens.is_some() { TrackKind::Camera } else { TrackKind::Xform };
+        let Some(name) = node.name().filter(|n| !n.is_empty()).map(str::to_string).or(lens.map(|_| "camera".into())) else {
+            continue;
+        };
+        out.tracks.push(Track { name, kind, keys: Vec::new() });
+        lenses.push((node.index(), lens));
+    }
+    for f in 0..=((length * fps).round() as i32).min(100_000) {
+        let places = rig.places(&ClipPick::All, f as f32 / fps, false, &[]);
+        for (t, (n, lens)) in out.tracks.iter_mut().zip(&lenses) {
+            t.keys.push((f as f32, pose(&places[*n].transpose().to_cols_array_2d()), *lens));
+        }
+    }
+    out.tracks = out.tracks.into_iter().map(Track::finish).collect();
+    if out.tracks.is_empty() {
+        return Err("no named objects in the file".into());
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------- JSON
@@ -979,6 +1030,23 @@ def Xform "root"
         let (wall, _) = f.track("wall", TrackKind::Xform).unwrap().sample(1.0).unwrap();
         let r = rot_of(&wall);
         assert!(near(r[2][2], 1.0) && near(wall.translate[1], 1.0), "{wall:?}");
+    }
+
+    #[test]
+    fn gltf_reads_its_camera_and_its_objects() {
+        let path = std::env::temp_dir().join(format!("wobble-gltf-cam-{}.gltf", std::process::id()));
+        let text = r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,2]}],
+"cameras":[{"type":"perspective","perspective":{"aspectRatio":2.0,"yfov":1.5707964,"znear":0.1}}],
+"nodes":[{"name":"rig","translation":[1,2,3],"children":[1]},{"name":"shot","camera":0,"translation":[0,0,1]},{"name":"box"}]}"#;
+        std::fs::write(&path, text).unwrap();
+        let f = load(path.to_str().unwrap()).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert_eq!(f.tracks.len(), 3);
+        let (x, l) = f.track("", TrackKind::Camera).unwrap().sample(0.0).unwrap();
+        let l = l.unwrap();
+        assert_eq!(x.translate, [1.0, 2.0, 4.0]);
+        // 90 degrees high on an 18 mm back: 9 mm.
+        assert!((l.focal - 9.0).abs() < 1e-3 && l.aperture == [36.0, 18.0], "{l:?}");
     }
 
     #[test]

@@ -1424,6 +1424,10 @@ impl EditorGraph {
             if let NodeKind::Plasma(p) = &mut kind {
                 p.time = t.unwrap_or(0.0);
             }
+            // A Model's clip plays on the clock.
+            if let NodeKind::Model3D(p) = &mut kind {
+                p.frame = t.unwrap_or(0.0);
+            }
             // A Particles node simulates up to the frame.
             if let NodeKind::Particles(p) = &mut kind {
                 p.time = t.unwrap_or(0.0);
@@ -1630,6 +1634,7 @@ impl EditorGraph {
                     NodeKind::Grain(p) => p.time = st,
                     NodeKind::LightLeak(p) => p.time = st,
                     NodeKind::Plasma(p) => p.time = st,
+                    NodeKind::Model3D(p) => p.frame = st,
                     NodeKind::Particles(p) => p.time = st,
                     NodeKind::Burnin(p) => p.time = st,
                     NodeKind::Expression(p) => p.time = st,
@@ -1665,13 +1670,16 @@ impl EditorGraph {
         // the poses across the shutter: the curves' travel from this frame,
         // added to the pose this build already resolved (patches included).
         // A Card / Blend 3D on the viewer becomes one first: a Render3D
-        // through the viewer's 3D eye (`view3dui`).
+        // through the viewer's 3D eye (`view3dui`). A Neon Render's models
+        // and lamps are lowered the same way.
         crate::view3dui::lower(&mut g, self.nodes.keys().copied().max().unwrap_or(0));
-        if g.nodes.values().any(|k| matches!(k, NodeKind::Render3D(_))) {
+        if g.nodes.values().any(|k| matches!(k, NodeKind::Render3D(_) | NodeKind::NeonRender(_))) {
             let now: std::collections::HashMap<u64, NodeKind> = g
                 .nodes
                 .iter()
-                .filter(|(_, k)| matches!(k, NodeKind::Camera3D(_) | NodeKind::Card3D(_)))
+                .filter(|(_, k)| {
+                    matches!(k, NodeKind::Camera3D(_) | NodeKind::Card3D(_) | NodeKind::Model3D(_) | NodeKind::Lamp3D(_))
+                })
                 .map(|(id, k)| (*id, k.clone()))
                 .collect();
             let tf = t.unwrap_or(0.0);
@@ -1693,24 +1701,30 @@ impl EditorGraph {
                     return None;
                 }
                 let chans = match n.kind {
-                    NodeKind::Camera3D(_) => crate::nodes::scene3d::CAMERA_CHANNELS,
-                    NodeKind::Card3D(_) => crate::nodes::scene3d::CARD_CHANNELS,
+                    NodeKind::Camera3D(_) => crate::nodes::scene3d::CAMERA_CHANNELS.to_vec(),
+                    NodeKind::Card3D(_) => crate::nodes::scene3d::CARD_CHANNELS.to_vec(),
+                    NodeKind::Model3D(_) => crate::nodes::neon::model_channels(),
+                    NodeKind::Lamp3D(_) => crate::nodes::neon::lamp_channels(),
                     _ => return None,
                 };
                 let (mut a, mut b) = (n.kind.clone(), n.kind.clone());
                 crate::anim::apply_at(&mut a, &n.anim, tf);
                 crate::anim::apply_at(&mut b, &n.anim, tf + dt);
                 let mut out = now.get(&id)?.clone();
-                for ch in chans {
+                for ch in &chans {
                     if let (Some(v0), Some(v1), Some(v)) =
                         (crate::anim::get(&a, *ch), crate::anim::get(&b, *ch), crate::anim::get(&out, *ch))
                     {
                         crate::anim::set(&mut out, *ch, v + (v1 - v0));
                     }
                 }
+                if let NodeKind::Model3D(p) = &mut out {
+                    p.frame += dt;
+                }
                 Some(out)
             };
             engine::scene3d::expand(&mut g, &pose);
+            engine::nodes::neon::lower(&mut g, &pose);
         }
         // An Env's camera port: the Camera's rotation and lens (sources
         // applied above) land on the node, and the scene wire goes.

@@ -10,6 +10,7 @@
 
 pub mod blank;
 pub mod splat;
+pub mod neon;
 pub mod starfield;
 pub mod planet;
 pub mod sphere;

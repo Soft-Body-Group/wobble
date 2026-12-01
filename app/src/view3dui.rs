@@ -4,6 +4,9 @@
 //! the numpad's views, R / Home to frame. The eye and the hands are
 //! `imfram::view3d`; this file is the glue.
 //!
+//! (A Model or a Lamp too, and a Blend 3D of them: those are drawn by a
+//! Neon Render through the eye, where a Card takes a Render3D.)
+//!
 //! The picture is a real Render3D: `lower` (in `to_engine_graph_at_f`,
 //! before `scene3d::expand`) puts a transient camera at the eye and a
 //! Render3D over the viewed node, and views it. Nothing is written into
@@ -13,8 +16,8 @@
 //! Render3D in the comp would draw.
 
 use crate::Gfx;
-use engine::graph::{Graph, NodeKind, Render3dParams};
-use engine::scene3d::{CameraParams, CardParams, Source, Xform};
+use engine::graph::{Graph, NeonRenderParams, NodeKind, Render3dParams};
+use engine::scene3d::{CameraParams, Source, Xform};
 use imfram::view3d::{Orbit, Up, View};
 use std::sync::Mutex;
 
@@ -44,7 +47,7 @@ pub fn current() -> Option<Eye> {
 
 /// A node the viewer shows in 3D.
 pub fn shows_3d(k: &NodeKind) -> bool {
-    matches!(k, NodeKind::Card3D(_) | NodeKind::Scene3D(_))
+    matches!(k, NodeKind::Card3D(_) | NodeKind::Scene3D(_) | NodeKind::Model3D(_) | NodeKind::Lamp3D(_))
 }
 
 /// The camera standing at the eye, its 36mm back across the picture's
@@ -78,9 +81,19 @@ pub fn lower(g: &mut Graph, floor: u64) {
     let cam = g.nodes.keys().copied().max().unwrap_or(0).max(floor) + 1;
     let r = cam + 1;
     g.nodes.insert(cam, NodeKind::Camera3D(e.cam));
+    // Models are a Neon Render's to draw, cards a Render3D's. Same ports.
+    const _: () = assert!(
+        engine::nodes::render3d::CAMERA_PORT == engine::nodes::neon::CAMERA_PORT
+            && engine::nodes::render3d::SCENE_PORT == engine::nodes::neon::SCENE_PORT
+    );
+    let neon = !engine::nodes::neon::scene_of(g, v).is_empty();
     g.nodes.insert(
         r,
-        NodeKind::Render3D(Render3dParams { size: e.size, inherit: false, samples: 1, ..Default::default() }),
+        if neon {
+            NodeKind::NeonRender(NeonRenderParams { size: e.size, inherit: false, samples: 1, ..Default::default() })
+        } else {
+            NodeKind::Render3D(Render3dParams { size: e.size, inherit: false, samples: 1, ..Default::default() })
+        },
     );
     g.connect_out(r, engine::nodes::render3d::CAMERA_PORT, cam, 0);
     g.connect_out(r, engine::nodes::render3d::SCENE_PORT, v, 0);
@@ -142,9 +155,11 @@ impl Gfx {
         self.view3d_publish();
     }
 
-    /// Every card the node reaches, as it stands at the playhead, with
-    /// its corners in the world (the unit square at the picture's aspect).
-    pub(crate) fn view3d_cards(&self, id: u64) -> Vec<(u64, CardParams, [[f32; 3]; 4])> {
+    /// Every card, model and lamp the node reaches, as it stands at the
+    /// playhead: its transform, and the outline it is picked by (a card's
+    /// unit square at its picture's aspect, a model's footprint, a lamp's
+    /// diamond).
+    pub(crate) fn view3d_cards(&self, id: u64) -> Vec<(u64, Xform, [[f32; 3]; 4])> {
         let mut cards = Vec::new();
         let mut stack = vec![id];
         let mut seen = std::collections::HashSet::new();
@@ -153,7 +168,7 @@ impl Gfx {
                 continue;
             }
             match self.egraph.node(n).map(|n| &n.kind) {
-                Some(NodeKind::Card3D(_)) => cards.push(n),
+                Some(NodeKind::Card3D(_) | NodeKind::Model3D(_) | NodeKind::Lamp3D(_)) => cards.push(n),
                 Some(NodeKind::Scene3D(p)) => {
                     stack.extend((0..p.input_count()).filter_map(|i| self.egraph.input_of(n, i)));
                 }
@@ -164,7 +179,22 @@ impl Gfx {
         let t = self.timeline_pos;
         let mut out = Vec::new();
         for c in cards {
-            let Some(NodeKind::Card3D(p)) = self.live_kind(c, t) else { continue };
+            let p = match self.live_kind(c, t) {
+                Some(NodeKind::Card3D(p)) => p,
+                Some(NodeKind::Model3D(p)) => {
+                    let b = p.load().0.map(|m| m.bounds).unwrap_or(engine::model3d::Bounds { min: [-0.5; 3], max: [0.5; 3] });
+                    out.push((c, p.xform, model_corners(&p.xform, &b)));
+                    continue;
+                }
+                Some(NodeKind::Lamp3D(p)) => {
+                    let [x, y, z] = p.translate;
+                    let s = 0.05;
+                    let corners = [[x - s, y, z], [x, y - s, z], [x + s, y, z], [x, y + s, z]];
+                    out.push((c, Xform { translate: p.translate, ..Default::default() }, corners));
+                    continue;
+                }
+                _ => continue,
+            };
             let aspect = if p.aspect > 0.0 {
                 p.aspect
             } else {
@@ -174,7 +204,7 @@ impl Gfx {
                     .map_or(1.0, |(w, h)| w as f32 / h.max(1) as f32)
             };
             let corners = card_corners(&p.xform, aspect);
-            out.push((c, p, corners));
+            out.push((c, p.xform, corners));
         }
         out
     }
@@ -214,7 +244,17 @@ impl Gfx {
     /// A sphere round every card and camera the node reaches, at the
     /// playhead.
     fn view3d_bounds(&self, id: u64) -> Option<([f32; 3], f32)> {
-        let mut pts: Vec<[f32; 3]> = self.view3d_cards(id).into_iter().flat_map(|(_, _, c)| c).collect();
+        let mut pts: Vec<[f32; 3]> = Vec::new();
+        for (n, x, corners) in self.view3d_cards(id) {
+            pts.extend(corners);
+            // A model's outline is its footprint: its top counts too.
+            if let Some(NodeKind::Model3D(p)) = self.egraph.node(n).map(|n| &n.kind) {
+                if let Some(m) = p.load().0 {
+                    let up = engine::model3d::Bounds { min: [m.bounds.min[0], m.bounds.max[1], m.bounds.min[2]], ..m.bounds };
+                    pts.extend(model_corners(&x, &up));
+                }
+            }
+        }
         for (_, p) in self.view3d_cameras(id) {
             pts.push(p.xform.translate);
             // A tracked camera brings its path and its cloud (a sample of
@@ -356,12 +396,12 @@ impl Gfx {
         }
         // The manipulator, on the picked card.
         let mut manip = v3::ManipOut::default();
-        if let Some((card, p, _)) = picked.and_then(|k| cards.iter().find(|c| c.0 == k)).cloned() {
-            let r = engine::scene3d::rotation(p.xform.rotate);
+        if let Some((card, x, _)) = picked.and_then(|k| cards.iter().find(|c| c.0 == k)).cloned() {
+            let r = engine::scene3d::rotation(x.rotate);
             let local = [0, 1, 2].map(|c| [r[0][c], r[1][c], r[2][c]]);
-            manip = v3::manipulator(ui, rect, &o, self.view3d_tool, p.xform.translate, local, &style);
+            manip = v3::manipulator(ui, rect, &o, self.view3d_tool, x.translate, local, &style);
             if manip.started {
-                self.view3d_press = Some((card, p.xform.clone()));
+                self.view3d_press = Some((card, x));
             }
             if let (Some(e), Some((pc, press))) = (manip.edit, self.view3d_press.clone()) {
                 if pc == card {
@@ -456,16 +496,28 @@ impl Gfx {
             let crate::editor::ENode { kind, anim, .. } = n;
             let before = kind.clone();
             let mut after = kind.clone();
-            if let NodeKind::Card3D(p) = &mut after {
-                p.xform = x;
-            }
+            let chans = match &mut after {
+                NodeKind::Card3D(p) => {
+                    p.xform = x;
+                    crate::nodes::scene3d::CARD_CHANNELS[..9].to_vec()
+                }
+                NodeKind::Model3D(p) => {
+                    p.xform = x;
+                    crate::nodes::neon::model_xform_channels()
+                }
+                NodeKind::Lamp3D(p) => {
+                    p.translate = x.translate;
+                    crate::nodes::neon::lamp_xform_channels()
+                }
+                _ => return,
+            };
             crate::keyed_write_back(
                 anim,
                 kind,
                 &before,
                 &after,
                 t,
-                &crate::nodes::scene3d::CARD_CHANNELS[..9],
+                &chans,
                 autokey,
                 &driven,
                 card,
@@ -547,6 +599,14 @@ pub fn card_corners(x: &Xform, aspect: f32) -> [[f32; 3]; 4] {
             m[2][0] * a + m[2][1] * b + m[2][3],
         ]
     })
+}
+
+/// The foot of a model's box in the world, through its transform.
+fn model_corners(x: &Xform, b: &engine::model3d::Bounds) -> [[f32; 3]; 4] {
+    let m = x.matrix();
+    let (lo, hi) = (b.min, b.max);
+    [(lo[0], lo[2]), (hi[0], lo[2]), (hi[0], hi[2]), (lo[0], hi[2])]
+        .map(|(a, c)| [0, 1, 2].map(|r| m[r][0] * a + m[r][1] * lo[1] + m[r][2] * c + m[r][3]))
 }
 
 /// The Euler triple for the same turn nearest `near`, so a rotate drag

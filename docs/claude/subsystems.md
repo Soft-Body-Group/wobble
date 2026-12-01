@@ -964,6 +964,43 @@ story. What must stay true:
   shutter, a viewer gizmo for the placement, a tile rasteriser (big
   near-camera splats are fill-rate bound).
 
+## Model / Lamp / Neon Render (`engine/src/nodes/neon.rs`, `engine/src/neongpu.rs`, `engine/src/model3d/`, `app/src/nodes/neon.rs`)
+
+glTF geometry drawn as dark glossy facets with glowing edges. Model and Lamp
+ride the scene pipe (a Blend 3D gathers them); Neon Render takes a Camera and
+a scene: picture, depth. README has the user story. What must stay true:
+
+- **A LAYER, never topology** (Splat's precedent): `nodes::neon::lower`
+  (right after `scene3d::expand`, sharing its shutter callback) leaves the
+  frame's cameras, models and lamps in `lowered` and drops the wires;
+  `neongpu` draws into a per-node texture. `topo_tag` carries only WHICH
+  nodes are in the scene, because the render-cache key is topology + node
+  data and the wires are gone by then. A Model's file time joins the key in
+  `key_kind`.
+- **Drawn only when dirty AND sampled**; the hash is every uniform, bone and
+  mesh generation.
+- **All shading is in VIEW space.** Lights are the camera's unless
+  `world_lights`. The studio light and the glint's eye stand off the model by
+  `eye_distance` × its size; that offset is why flat faces get a gradient.
+- **Fills, then hulls, then lines over the whole scene**, so a line's soft
+  edge blends over what is behind it. Reversed depth; a line is pulled along
+  its own sight line and cut at the near plane in the vertex shader.
+- **Widths are pixels of a picture 1080 high** (and bloom is shares of the
+  frame), so a proxy and a 4K render look alike.
+- **The Blender contract** is `_VERT_INDEX` + the node extra
+  `gltf_primitive_extras` (`{"visibleEdges", "edgePalette"}`); a part with
+  none draws creases. `COLOR_0` is what glows. Files in the wild have it:
+  do not change it.
+- Frame = seconds × the rate the clips were baked at (`Rig::baked_fps`), in
+  the Model and in `scene3d::import::parse_gltf` (a Camera from a `.glb`)
+  alike, so a shot's camera and its models agree.
+- The load is synchronous, cached on path + mtime + crease, and keeps the
+  last good read while a newer file does not parse (Blender mid-write).
+- The 3D view draws a viewed Model / Lamp / Blend 3D of them with a Neon
+  Render; cards in it are outlines only. Cards are never in a Neon Render.
+- Not built: textures, smooth shading, shape keys, Draco / meshopt, clip
+  crossfades, opacity.
+
 ## Sphere node + latlong Noise (`engine/src/nodes/sphere.rs`, `engine/src/field/sphere.rs`, `app/src/nodes/sphere.rs`)
 
 - **Sphere is Planet's disc with a picture on it**: same centre / radius /

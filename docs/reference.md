@@ -1196,6 +1196,41 @@ through the Blender node's offset, as its picture does. A plane's own
 width is folded in, so a default card fills it; Blender's camera sensor
 fit is honoured, its lens shift is not.
 
+## Neon Render — glTF models with glowing edges
+
+Three nodes under **3D**. A **Model** is a `.glb` / `.gltf` file; a **Lamp**
+is a point light; **Neon Render** draws them through a **Camera**: dark
+facets with a glint, an outline round each silhouette and chosen edges as
+glowing lines. Wire a Model straight into its second port, or gather several
+Models and Lamps in a Blend 3D. Output 1 is the picture, output 2 **depth**.
+
+- **Lines come from Blender.** Give each vertex its Blender index in a float
+  point attribute `_VERT_INDEX`, and the object a custom property
+  `gltf_primitive_extras`, the string
+  `{"visibleEdges": [[a, b], …], "edgePalette": [slot or -1, …]}` in those
+  indices (`edgePalette` is optional), and export with custom properties and
+  attributes on. Lines glow in the vertex colours, or in the render's
+  **palette** where they have a slot. An object with none draws its creases
+  (`crease °`) and borders. A re-export is picked up at once.
+- **Animation**: skins and object animation, one clip, all together, or none;
+  looped or held; `starts at`, `speed`, and a keyable `time` on top. A file
+  with an action per object is taken as a shot: all of it, once. `hide`
+  leaves objects out by name.
+- **The same file can be the Camera**: a Camera's `file` source reads
+  cameras (and objects, for a Card) from a `.glb`.
+- **Faces**: `fill` is what they reflect of the light (black by default:
+  only the glint and reflections show); each model has a light of its own,
+  in the picture's frame. `reflections` mirror Lamps, and models whose own
+  reflections are 0, face by face.
+- **Samples** are drawn across the shutter and averaged: motion blur of the
+  camera, the models and their clips, and finer edges. Bloom is built in,
+  and adds light without touching alpha, so a Merge over a plate glows.
+- Output is scene-linear and brighter than white; a **Tone Map** (hue
+  preserving) brings it to the screen without skewing the colours.
+- View a Model or a Blend 3D of them for the 3D view, with the
+  manipulators. It is a slow path (red); a Bake clears it.
+- Not read: textures, shape keys, compressed meshes.
+
 ## Splat — a Gaussian splat capture through a camera
 
 **3D → Splat.** Pick a `.ply` (the layout 3DGS training writes) or an

@@ -11039,12 +11039,13 @@ impl Gfx {
             }
             // On the viewer these are a 3D view (`view3dui`), drawn at the
             // script's format like a Render3D that inherits.
-            NodeKind::Card3D(_) | NodeKind::Scene3D(_) => {
+            NodeKind::Card3D(_) | NodeKind::Scene3D(_) | NodeKind::Model3D(_) | NodeKind::Lamp3D(_) => {
                 Some(self.script_format().unwrap_or((1920, 1080)))
             }
             NodeKind::Blank(b) if !b.inherit => Some(b.size),
             NodeKind::Starfield(s) if !s.inherit => Some(s.size),
             NodeKind::Splat(s) if !s.inherit => Some(s.size),
+            NodeKind::NeonRender(r) if !r.inherit => Some(r.size),
             NodeKind::Planet(s) if !s.inherit => Some(s.size),
             // The frame the ball is in: never the latlong's format.
             NodeKind::Sphere(s) => {
@@ -11283,6 +11284,11 @@ impl Gfx {
             // joins the key (an edit under the same name is a new key).
             NodeKind::Lut(p) => std::borrow::Cow::Owned(NodeKind::Lut(engine::graph::LutParams {
                 stamp: p.status().map_or(0, |l| l.hash),
+                ..p.clone()
+            })),
+            // The model is a file: a new export of it is a new key.
+            NodeKind::Model3D(p) => std::borrow::Cow::Owned(NodeKind::Model3D(engine::graph::ModelParams {
+                stamp: engine::model3d::stamp_num(&p.path),
                 ..p.clone()
             })),
             NodeKind::PlanarTrack(p) if !p.track.is_empty() => {
@@ -24241,9 +24247,11 @@ impl Gfx {
                 };
                 let r3d_status = match self.egraph.node(node).map(|n| &n.kind) {
                     Some(NodeKind::Render3D(_)) => nodes::scene3d::render_status(&self.egraph, node),
+                    Some(NodeKind::NeonRender(_)) => nodes::neon::render_status(&self.egraph, node),
                     _ => String::new(),
                 };
                 let r3d_range = self.script_range();
+                let comp_fps = self.fps;
                 let r3d_blenders: Vec<(u64, String)> = match self.egraph.node(node).map(|n| &n.kind) {
                     Some(NodeKind::Camera3D(_) | NodeKind::Card3D(_)) => self
                         .egraph
@@ -24507,6 +24515,21 @@ impl Gfx {
                     }
                     NodeKind::Splat(s) => {
                         if let Some(h) = nodes::splat::panel(ui, &mut rcx, s, wired[0]) {
+                            hud_drag_out = Some(h);
+                        }
+                    }
+                    NodeKind::Model3D(p) => {
+                        if let Some(h) = nodes::neon::model_panel(ui, &mut rcx, p, &tab, ungang, comp_fps, r3d_range.0) {
+                            hud_drag_out = Some(h);
+                        }
+                    }
+                    NodeKind::Lamp3D(p) => {
+                        if let Some(h) = nodes::neon::lamp_panel(ui, &mut rcx, p, ungang) {
+                            hud_drag_out = Some(h);
+                        }
+                    }
+                    NodeKind::NeonRender(p) => {
+                        if let Some(h) = nodes::neon::render_panel(ui, &mut rcx, p, &tab, ungang, &r3d_status) {
                             hud_drag_out = Some(h);
                         }
                     }

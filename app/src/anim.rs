@@ -2188,6 +2188,14 @@ pub fn channels_for(kind: &NodeKind) -> Vec<Channel> {
     if let NodeKind::Splat(_) = kind {
         v.extend(crate::nodes::splat::dyn_channels());
     }
+    // A Model's, a Lamp's and a Neon Render's, as `model.` / `lamp.` /
+    // `neon.<name>` (`nodes::neon`).
+    match kind {
+        NodeKind::Model3D(_) => v.extend(crate::nodes::neon::model_channels()),
+        NodeKind::Lamp3D(_) => v.extend(crate::nodes::neon::lamp_channels()),
+        NodeKind::NeonRender(_) => v.extend(crate::nodes::neon::render_channels()),
+        _ => {}
+    }
     // A Starfield's numbers, as `star.<name>` (`nodes::starfield`).
     if let NodeKind::Starfield(_) = kind {
         v.extend(crate::nodes::starfield::dyn_channels());
@@ -2499,6 +2507,9 @@ pub fn get(kind: &NodeKind, ch: Channel) -> Option<f32> {
         (NodeKind::Relight(p), _) => return crate::nodes::relight::get(p, ch),
         (NodeKind::Starfield(p), _) => return crate::nodes::starfield::get(p, ch),
         (NodeKind::Splat(p), _) => return crate::nodes::splat::get(p, ch),
+        (NodeKind::Model3D(p), _) => return crate::nodes::neon::model_get(p, ch),
+        (NodeKind::Lamp3D(p), _) => return crate::nodes::neon::lamp_get(p, ch),
+        (NodeKind::NeonRender(p), _) => return crate::nodes::neon::render_get(p, ch),
         (NodeKind::Planet(p), _) => return crate::nodes::planet::get(p, ch),
         (NodeKind::Sphere(p), _) => return crate::nodes::sphere::get(p, ch),
         (NodeKind::Plasma(p), _) => return crate::nodes::plasma::get(p, ch),
@@ -2804,6 +2815,9 @@ pub fn set(kind: &mut NodeKind, ch: Channel, v: f32) {
         (NodeKind::Relight(p), _) => crate::nodes::relight::set(p, ch, v),
         (NodeKind::Starfield(p), _) => crate::nodes::starfield::set(p, ch, v),
         (NodeKind::Splat(p), _) => crate::nodes::splat::set(p, ch, v),
+        (NodeKind::Model3D(p), _) => crate::nodes::neon::model_set(p, ch, v),
+        (NodeKind::Lamp3D(p), _) => crate::nodes::neon::lamp_set(p, ch, v),
+        (NodeKind::NeonRender(p), _) => crate::nodes::neon::render_set(p, ch, v),
         (NodeKind::Planet(p), _) => crate::nodes::planet::set(p, ch, v),
         (NodeKind::Sphere(p), _) => crate::nodes::sphere::set(p, ch, v),
         (NodeKind::Plasma(p), _) => crate::nodes::plasma::set(p, ch, v),

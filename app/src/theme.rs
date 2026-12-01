@@ -484,6 +484,9 @@ slots! {
         node_blank: "Blank" = shade(S::family_source, rgb(0x7a, 0x7a, 0x86));
         node_starfield: "Starfield" = shade(S::family_source, rgb(0x5a, 0x6c, 0xb8));
         node_splat: "Splat" = shade(S::family_source, rgb(0x4e, 0xa8, 0x9c));
+        node_model3d: "Model" = like(S::wire_scene);
+        node_lamp3d: "Lamp" = like(S::wire_scene);
+        node_neon_render: "Neon Render" = shade(S::family_source, rgb(0x7a, 0x52, 0xc8));
         node_planet: "Planet" = shade(S::family_source, rgb(0x4e, 0x8a, 0x9c));
         node_sphere: "Sphere" = shade(S::family_source, rgb(0x58, 0x8e, 0x7c));
         node_plasma: "Plasma" = shade(S::family_source, rgb(0xc8, 0x5a, 0x6e));

@@ -295,10 +295,10 @@ fn source_rows(
             ui.horizontal(|ui| {
                 ui.label("file");
                 let w = (ui.available_width() - 30.0).max(40.0);
-                ui.add(egui::TextEdit::singleline(path).id(egui::Id::new(("scene3d-path", node))).desired_width(w).hint_text("json, chan or usda"));
+                ui.add(egui::TextEdit::singleline(path).id(egui::Id::new(("scene3d-path", node))).desired_width(w).hint_text("json, chan, usda or glb"));
                 if ui.small_button("…").on_hover_text("pick a file").clicked() {
                     if let Some(f) = crate::filedialog::FileDialog::new()
-                        .add_filter("cameras and transforms", &["json", "chan", "usda"])
+                        .add_filter("cameras and transforms", &["json", "chan", "usda", "glb", "gltf"])
                         .pick_file()
                     {
                         *path = f.to_string_lossy().into_owned();
