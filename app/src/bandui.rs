@@ -119,6 +119,9 @@ const BOTTOM_ROW: f32 = 30.0;
 /// zooms and pans, so 100 is still an instrument.
 const PLOT_MIN: f32 = 100.0;
 
+/// Highest coverage an unclamped band's points can be set to.
+const COV_MAX: f32 = 64.0;
+
 pub fn luma_panel(
     ui: &mut egui::Ui,
     k: &mut engine::graph::LumaKeyParams,
@@ -150,7 +153,8 @@ pub fn luma_panel_with(
     let Some(r) = k.ranges.clone() else { return out };
     let n = r.band_count();
     *sel = (*sel).min(n.saturating_sub(1));
-    let span = LUMA_SPAN;
+    // Where the axis starts; the key's own top grows with its boundaries.
+    let span = (LUMA_SPAN.0, LUMA_SPAN.1.max(r.span.1));
 
     // Wrapped: a key can carry many bands, and a row that overflows its
     // tile drags the whole grid's layout out of shape.
@@ -192,7 +196,7 @@ pub fn luma_panel_with(
     // Every other band, filled, behind the one being edited.
     let ghost_pts: Vec<(usize, Vec<[f32; 2]>)> = (0..n)
         .filter(|i| *i != *sel)
-        .map(|i| (i, k.bands.get(i).map(|b| b.curve()).unwrap_or_default()))
+        .map(|i| (i, k.bands.get(i).map(|b| b.shown_curve()).unwrap_or_default()))
         .collect();
     let ghosts: Vec<curveui::Ghost<'_>> = ghost_pts
         .iter()
@@ -232,6 +236,7 @@ pub fn luma_panel_with(
         None => false,
     };
 
+    let unclamped = k.bands.get(*sel).is_some_and(|b| b.unclamped);
     let cfg = curveui::CurveCfg {
         // Whatever the tile has left after the row below, floored so a
         // short pane scrolls instead of squashing this to nothing.
@@ -247,7 +252,7 @@ pub fn luma_panel_with(
         },
         min_points: 2,
         pin_ends: false,
-        clamp_y: Some((0.0, 1.0)),
+        clamp_y: Some((0.0, if unclamped { COV_MAX } else { 1.0 })),
         tint: band_tint(*sel, n),
         backdrop: Some(&|x, _y| luma_tone(x, span)),
         pin_y: &pinned,
@@ -256,6 +261,8 @@ pub fn luma_panel_with(
         // Points stop at their neighbours: a corner swapping past a slope
         // point (or the far corner) would silently re-mean both.
         keep_order: true,
+        // The bright end is not a wall: scene-linear has no top.
+        open_end: true,
         ..Default::default()
     };
     let res = curveui::curve_edit(ui, ui.id().with(("luma-curve", node)), &cfg, &ghosts, &mut pts);
@@ -268,6 +275,15 @@ pub fn luma_panel_with(
     if let Some(b) = k.bands.get_mut(*sel) {
         ui.horizontal(|ui| {
             if opts.keyer && ui.checkbox(&mut b.invert, "invert").changed() {
+                out.changed = true;
+            }
+            let mut clamp = !b.unclamped;
+            let c = ui.checkbox(&mut clamp, "clamp");
+            crate::widgets::note_rect(ui, egui::Id::new("band-clamp-rect"), c.rect);
+            if c.on_hover_text("hold the matte at 1; off, it climbs past 1 above the bright end of the ramp")
+                .changed()
+            {
+                b.unclamped = !clamp;
                 out.changed = true;
             }
             ui.add(
@@ -397,6 +413,13 @@ fn layout(k: &engine::graph::LumaKeyParams, sel: usize) -> (Vec<[f32; 2]>, Vec<R
     let mut out_roles = roles[..split].to_vec();
     out_roles.extend(std::iter::repeat_n(Role::Bias, bias.len()));
     out_roles.extend(roles[split..].iter().copied());
+    // An unclamped band's end is drawn where its ramp really gets. Its y is
+    // never read back.
+    if let Some(y) = k.bands.get(sel).filter(|b| b.unclamped).map(|b| b.shown_curve()) {
+        if let (Some(Role::End), Some(p), Some(q)) = (out_roles.last(), pts.last_mut(), y.last()) {
+            p[1] = q[1].min(COV_MAX);
+        }
+    }
     (pts, out_roles)
 }
 
@@ -525,7 +548,8 @@ fn read_back(k: &mut engine::graph::LumaKeyParams, sel: usize, pts: &[[f32; 2]])
             let e = &r.edges[slot + 1];
             e.at - 0.5 * e.width
         } else {
-            r.span.1
+            // Nothing above: the axis grows to fit (below).
+            f32::MAX
         };
         let x0 = a[0].clamp(floor, ceil);
         let x1 = b[0].clamp(x0, ceil);
@@ -543,18 +567,23 @@ fn read_back(k: &mut engine::graph::LumaKeyParams, sel: usize, pts: &[[f32; 2]])
                 .collect();
         }
     }
+    // The axis ends past the top boundary, with room over it to work in,
+    // and comes back down with it.
+    let top = r.edges.last().map_or(0.0, |e| e.at + 0.5 * e.width);
+    r.span.1 = engine::graph::LUMA_SPAN.1.max(if top > engine::graph::LUMA_SPAN.1 { top * 1.25 } else { 0.0 });
     r.normalize();
     k.sync_from_ranges();
     // Put the user's bias points back, where they can still mean something:
     // inside the (possibly moved) plateau, and never at or below zero (which
     // would punch a hole a boundary is supposed to own).
+    let unclamped = k.bands.get(sel).is_some_and(|b| b.unclamped);
     let (now, now_roles) = layout(k, sel);
     let bias: Vec<[f32; 2]> = roles
         .iter()
         .zip(pts)
         .filter(|(r, _)| **r == Some(Role::Bias))
-        .map(|(_, p)| [p[0], p[1].clamp(0.02, 1.0)])
-        .filter(|p| p[1] < 0.999 && region(&now, &now_roles, p[0]) == Some(Region::Plateau))
+        .map(|(_, p)| [p[0], p[1].clamp(0.02, if unclamped { COV_MAX } else { 1.0 })])
+        .filter(|p| (p[1] - 1.0).abs() > 0.001 && region(&now, &now_roles, p[0]) == Some(Region::Plateau))
         .collect();
     if let Some(b) = k.bands.get_mut(sel) {
         b.points.extend(bias);
@@ -763,6 +792,37 @@ mod tests {
         );
     }
 
+    /// The top boundary goes as high as it is dragged: the axis grows past
+    /// its default top with room above, and comes back down with it.
+    #[test]
+    fn the_top_boundary_has_no_ceiling() {
+        for sel in [0usize, 1] {
+            let mut k = engine::graph::LumaKeyParams::default();
+            let (mut pts, roles) = layout(&k, sel);
+            let above = sel == 0;
+            for (p, r) in pts.iter_mut().zip(&roles) {
+                match r {
+                    Role::Corner { above: a, hi } if *a == above => p[0] = if *hi { 12.0 } else { 4.0 },
+                    Role::End if !above => p[0] = 12.1,
+                    _ => {}
+                }
+            }
+            read_back(&mut k, sel, &pts);
+            let r = k.ranges.clone().unwrap();
+            assert!((r.edges[0].at - 8.0).abs() < 1e-3, "band {sel}: {r:?}");
+            assert!((r.edges[0].width - 8.0).abs() < 1e-3, "band {sel}: {r:?}");
+            assert!(r.span.1 > 12.0);
+            let (mut pts, roles) = layout(&k, sel);
+            for (p, r) in pts.iter_mut().zip(&roles) {
+                if let Role::Corner { hi, .. } = r {
+                    p[0] = if *hi { 0.8 } else { 0.2 };
+                }
+            }
+            read_back(&mut k, sel, &pts);
+            assert_eq!(k.ranges.unwrap().span.1, 2.0);
+        }
+    }
+
     /// The backdrop must be KNOCKED BACK, not painted at full strength: a
     /// light ramp at full strength swallows the grid, the ghosts and the
     /// curve, and the caller should not have to pre-dim its own colours.
@@ -946,14 +1006,15 @@ mod tests {
         let before = k.ranges.as_ref().unwrap().edges.clone();
         let (pts, _) = layout(&k, 1);
         let mut edited = pts.clone();
-        // Shove the upper crossfade's far corner past the top of the axis
+        // Shove the upper crossfade's far corner past the top of the axis (which
+        // has no ceiling: the axis grows to it)
         // and the lower one's outer corner below zero.
         edited[3][0] = 5.0;
         edited[0][0] = -5.0;
         read_back(&mut k, 1, &edited);
         let r = k.ranges.as_ref().unwrap();
         assert!(r.edges[0].at < r.edges[1].at, "{:?}", r.edges);
-        assert!(r.edges[1].at + 0.5 * r.edges[1].width <= 2.0 + 1e-5);
+        assert!(r.edges[1].at + 0.5 * r.edges[1].width > 2.5, "{:?}", r.edges);
         assert!(r.edges[0].at - 0.5 * r.edges[0].width >= -1e-5);
         assert_eq!(r.edges.len(), before.len());
     }

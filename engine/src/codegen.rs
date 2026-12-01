@@ -1187,6 +1187,17 @@ fn curve_eval(base: u32, n: u32, x: f32, soft: f32, flat: f32) -> f32 {
     }
     return prev.y;
 }
+// A luma band's coverage at `x`: header [count, smooth, invert, unclamped],
+// then the points. Unclamped, the bright end carries on up the ramp past 1
+// (the packer leaves the flat end point out); the dark end holds, or an
+// inverted band would climb in the blacks.
+fn luma_cov(hdr: u32, x: f32) -> f32 {
+    let h = P.v[hdr];
+    let lo = curve_pt(hdr + 1u, 0u).x;
+    let at = select(x, max(x, lo), h.w != 0.0);
+    let c = curve_eval(hdr + 1u, u32(h.x), at, h.y, 1.0);
+    return clamp(select(c, 1.0 - c, h.z != 0.0), 0.0, select(1.0, 65504.0, h.w != 0.0));
+}
 // Curve node: header [n_master, n_r, n_g, n_b], then [smooth, split, ..],
 // then the master run followed by each channel's own. Every run is padded
 // to an even point count, so each starts on its own vec4.
@@ -3037,15 +3048,8 @@ fn emit(
                 for i in 0..nz {
                     let zb = slot + GRADE_SLOTS + i * ZONE_SLOTS;
                     let hdr = zb + GRADE_SLOTS;
-                    let c = fresh(tmp);
-                    writeln!(
-                        body,
-                        "    let {c} = clamp(curve_eval({}u, u32(P.v[{hdr}].x), {l}, P.v[{hdr}].y, 1.0), 0.0, 1.0);",
-                        hdr + 1
-                    )
-                    .unwrap();
                     let w = fresh(tmp);
-                    writeln!(body, "    let {w} = mix({c}, 1.0 - {c}, P.v[{hdr}].z);").unwrap();
+                    writeln!(body, "    let {w} = luma_cov({hdr}u, {l});").unwrap();
                     writeln!(
                         body,
                         "    {pw} = select({pw}, {w}, P.v[{}].w == {i}.0);",
@@ -3333,18 +3337,8 @@ fn emit(
             // The response is a control-point curve of luma -> coverage;
             // two points with `smooth` on reproduce the old smoothstep
             // exactly, so existing keys are untouched.
-            let c = fresh(tmp);
-            writeln!(
-                body,
-                "    let {c} = curve_eval({slot}u + 1u, u32(P.v[{slot}].x), {l}, P.v[{slot}].y, 1.0);"
-            )
-            .unwrap();
             let m = fresh(tmp);
-            writeln!(
-                body,
-                "    let {m} = mix(clamp({c}, 0.0, 1.0), 1.0 - clamp({c}, 0.0, 1.0), P.v[{slot}].z);"
-            )
-            .unwrap();
+            writeln!(body, "    let {m} = luma_cov({slot}u, {l});").unwrap();
             // Coverage in ALPHA as well as rgb — the convention Spline and
             // Keyer already follow, and what the viewer's alpha toggle reads.
             // A solid 1 here is why A over a LumaKey showed flat white.
@@ -4268,13 +4262,14 @@ pub fn pack_params(graph: &Graph, layout: &ParamLayout, out_size: [f32; 2]) -> V
                         v[zb + 16] = a.contrast.max(0.0);
                         v[zb + 17] = a.pivot;
                         let b = z.key.band(i);
-                        let pts = b.curve();
+                        let pts = b.packed_curve();
                         let fit = pts.len().min(crate::graph::ZONE_PTS);
                         let hdr = zb + GRADE_SLOTS * 4;
                         v[hdr] = fit as f32;
                         v[hdr + 1] =
                             if b.interp == crate::graph::CurveInterp::Smooth { 1.0 } else { 0.0 };
                         v[hdr + 2] = if b.invert { 1.0 } else { 0.0 };
+                        v[hdr + 3] = f32::from(b.unclamped);
                         for (k, p) in pts.iter().take(fit).enumerate() {
                             v[hdr + 4 + k * 2] = p[0];
                             v[hdr + 4 + k * 2 + 1] = p[1];
@@ -4474,12 +4469,13 @@ pub fn pack_params(graph: &Graph, layout: &ParamLayout, out_size: [f32; 2]) -> V
                 // Header (count, smooth, invert) then the response points.
                 let end = v.len();
                 if base + 4 <= end {
-                    let pts = k.curve();
+                    let pts = k.band(0).packed_curve();
                     let fit = pts.len().min((end - base - 4) / 2);
                     v[base] = fit as f32;
                     v[base + 1] =
                         if k.interp() == crate::graph::CurveInterp::Smooth { 1.0 } else { 0.0 };
                     v[base + 2] = if k.invert() { 1.0 } else { 0.0 };
+                    v[base + 3] = f32::from(k.band(0).unclamped);
                     for (i, p) in pts.iter().take(fit).enumerate() {
                         v[base + 4 + i * 2] = p[0];
                         v[base + 4 + i * 2 + 1] = p[1];
@@ -6980,7 +6976,7 @@ mod zone_tests {
         let plan = generate(&zoned(Some(GradeZones::default())));
         assert!(plan.blurs.is_empty(), "zones must not take a pass");
         assert_eq!(plan.main.wgsl.matches("= grade4(").count(), 4);
-        assert_eq!(plan.main.wgsl.matches("clamp(curve_eval(").count(), 3, "one lookup per zone");
+        assert_eq!(plan.main.wgsl.matches("= luma_cov(").count(), 3, "one lookup per zone");
         let plain = generate(&zoned(None));
         assert_eq!(plain.main.wgsl.matches("= grade4(").count(), 1);
     }

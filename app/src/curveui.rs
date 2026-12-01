@@ -136,6 +136,9 @@ pub struct CurveCfg<'a> {
     /// joints of a model (a band's corners and its slope) swapping two of
     /// them silently re-means them; stopping is the honest answer.
     pub keep_order: bool,
+    /// With `keep_order`: the last point is the open end of an axis, pushed
+    /// along by the one before it instead of stopping it.
+    pub open_end: bool,
 }
 
 impl Default for CurveCfg<'_> {
@@ -155,6 +158,7 @@ impl Default for CurveCfg<'_> {
             add_ok: None,
             mirror: &[],
             keep_order: false,
+            open_end: false,
         }
     }
 }
@@ -660,6 +664,7 @@ pub fn curve_edit(
                 }
                 mirror_x(cfg, &mut next, &start, &moved);
                 if cfg.keep_order {
+                    push_end(cfg, &mut next, &moved);
                     hold_order(pts, &mut next);
                 }
                 changed |= apply(pts, &mut st.sel, next, &moved, cfg);
@@ -691,6 +696,7 @@ pub fn curve_edit(
                     }
                 }
                 if cfg.keep_order {
+                    push_end(cfg, &mut next, &moved);
                     hold_order(pts, &mut next);
                 }
                 changed |= apply(pts, &mut st.sel, next, &moved, cfg);
@@ -885,6 +891,14 @@ pub(crate) fn hold_order(now: &[[f32; 2]], next: &mut [[f32; 2]]) {
         for i in 0..n {
             next[i][0] = now[i][0] + (next[i][0] - now[i][0]) * u;
         }
+    }
+}
+
+/// [`CurveCfg::open_end`]: the unpicked last point makes way.
+fn push_end(cfg: &CurveCfg<'_>, next: &mut [[f32; 2]], moved: &[usize]) {
+    let n = next.len();
+    if cfg.open_end && n >= 2 && !moved.contains(&(n - 1)) {
+        next[n - 1][0] = next[n - 1][0].max(next[n - 2][0] + 2.0 * ORDER_GAP);
     }
 }
 

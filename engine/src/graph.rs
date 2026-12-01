@@ -3594,6 +3594,11 @@ pub struct LumaBand {
     #[cfg_attr(feature = "serde", serde(default = "band_ends"))]
     pub ends: [f32; 2],
     pub interp: CurveInterp,
+    /// Let the matte climb past 1: above the bright end of the ramp it
+    /// carries on up the ramp's own slope instead of stopping at full
+    /// coverage. Never below 0, and the dark end always holds.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "std::ops::Not::not"))]
+    pub unclamped: bool,
     /// What the editor calls this band's output port. Empty = numbered.
     pub name: String,
 }
@@ -3607,6 +3612,7 @@ impl Default for LumaBand {
             points: Vec::new(),
             ends: band_ends(),
             interp: CurveInterp::default(),
+            unclamped: false,
             name: String::new(),
         }
     }
@@ -3632,6 +3638,36 @@ impl LumaBand {
         out.push([hi, self.ends[1]]);
         out.sort_by(|a, b| a[0].partial_cmp(&b[0]).unwrap_or(std::cmp::Ordering::Equal));
         out
+    }
+
+    /// Does [`Self::curve`] end in the axis-end point of a band with nothing
+    /// above it? Unclamped, that point is not part of the response.
+    fn open_top(&self, curve: &[[f32; 2]]) -> bool {
+        self.unclamped && self.ends[1] >= 1.0 && curve.len() > 2
+    }
+
+    /// The response as the shader gets it. `curve_eval` extrapolates along
+    /// the last segment, so an unclamped band simply drops the flat point at
+    /// the end of the axis and the ramp itself carries on.
+    pub fn packed_curve(&self) -> Vec<[f32; 2]> {
+        let mut c = self.curve();
+        if self.open_top(&c) {
+            c.pop();
+        }
+        c
+    }
+
+    /// The response as the editor draws it: same points as [`Self::curve`],
+    /// an unclamped band's last one lifted to where the ramp really gets.
+    pub fn shown_curve(&self) -> Vec<[f32; 2]> {
+        let mut c = self.curve();
+        if self.open_top(&c) {
+            let n = c.len();
+            let (a, b) = (c[n - 3], c[n - 2]);
+            let s = (b[1] - a[1]) / (b[0] - a[0]).max(1e-5);
+            c[n - 1][1] = (b[1] + s * (c[n - 1][0] - b[0])).max(0.0);
+        }
+        c
     }
 
     /// Port label: the authored name, or "shadows"-style defaults for the
@@ -3723,6 +3759,7 @@ impl From<LumaKeyCompat> for LumaKeyParams {
                 // A pre-bands file is always the rising ramp.
                 ends: band_ends(),
                 interp: c.interp,
+                unclamped: false,
                 name: String::new(),
             }],
             ranges: c.ranges,
@@ -3864,12 +3901,14 @@ impl LumaKeyParams {
             let was = old.first().map(|b| b.invert).unwrap_or(false);
             if let Some(b) = self.bands.get_mut(0) {
                 b.invert = !was;
+                b.unclamped = old.first().is_some_and(|o| o.unclamped);
                 b.name = old.first().map(|o| o.name.clone()).unwrap_or_default();
             }
         } else {
             for (i, o) in old.iter().enumerate() {
                 if let Some(b) = self.bands.get_mut(i) {
                     b.invert = o.invert;
+                    b.unclamped = o.unclamped;
                     b.name = o.name.clone();
                 }
             }
@@ -3903,12 +3942,13 @@ impl LumaKeyParams {
         let new = i + 1;
         let last = self.bands.len().saturating_sub(1);
         if new < last {
-            let mut own: Vec<(String, bool)> =
-                self.bands[new..].iter().map(|b| (b.name.clone(), b.invert)).collect();
+            let mut own: Vec<(String, bool, bool)> =
+                self.bands[new..].iter().map(|b| (b.name.clone(), b.invert, b.unclamped)).collect();
             own.rotate_right(1);
-            for (b, (name, invert)) in self.bands[new..].iter_mut().zip(own) {
+            for (b, (name, invert, unclamped)) in self.bands[new..].iter_mut().zip(own) {
                 b.name = name;
                 b.invert = invert;
+                b.unclamped = unclamped;
             }
         }
         new.min(last)
@@ -3957,7 +3997,9 @@ impl Default for LumaKeyParams {
 }
 
 /// The luminance axis the key is cut on. 0..2 rather than 0..1 because the
-/// comp is scene-linear and a highlight band has to reach above white.
+/// comp is scene-linear and a highlight band has to reach above white. It is
+/// where the axis STARTS, not a ceiling: the editor grows a key's own span as
+/// its top boundary is dragged past it.
 pub const LUMA_SPAN: (f32, f32) = (0.0, 2.0);
 
 /// Points a Grade zone's weight curve can carry in the uniform block. A

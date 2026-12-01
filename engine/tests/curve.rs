@@ -333,6 +333,40 @@ fn lumakey_custom_points_reshape_the_response() {
     assert!((outside - plain).abs() < 3e-3, "out-of-range points changed the key");
 }
 
+/// Unclamped, a key carries on up its ramp past 1 on bright pixels, and is
+/// the same key everywhere at or under it. Clamped, it stops at 1. Both the
+/// rising band and the inverted falling one, in the partition's own shape
+/// (the rising one ends in a flat point at the end of the axis).
+#[test]
+fn an_unclamped_lumakey_climbs_past_one() {
+    let Some(ctx) = ctx() else { return };
+    let mut comp = Compositor::new(ctx.device.clone(), ctx.queue.clone(), 4);
+    comp.ensure_output(W, H);
+    let (lo, hi) = (0.2f32, 0.8f32);
+    for out in [0usize, 1] {
+        for unclamped in [false, true] {
+            for l in [0.0f32, 0.35, 0.8, 1.4, 5.0] {
+                upload(&ctx, &mut comp, 0, [l, l, l]);
+                let mut k = LumaKeyParams::default();
+                k.ranges.as_mut().unwrap().curve = engine::bands::BandCurve::Linear;
+                k.sync_from_ranges();
+                for b in &mut k.bands {
+                    b.unclamped = unclamped;
+                }
+                let mut g = Graph::default();
+                g.nodes.insert(0, NodeKind::read(0, ""));
+                g.nodes.insert(1, NodeKind::LumaKey(k.only(out)));
+                g.edges.insert((1, 0), 0);
+                g.view = Some(1);
+                let got = render(&ctx, &mut comp, &g)[0];
+                let t = ((l - lo) / (hi - lo)).max(0.0);
+                let want = if unclamped { t } else { t.min(1.0) };
+                assert!((got - want).abs() < 1e-2, "band {out} unclamped {unclamped} luma {l}: {got} want {want}");
+            }
+        }
+    }
+}
+
 /// A matte has to read as a matte in the ALPHA channel too, or the viewer's
 /// `A` toggle over a LumaKey shows flat white instead of the key. Spline and
 /// Keyer already carried coverage in alpha; LumaKey and ToMatte said 1.0.
