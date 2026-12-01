@@ -118,6 +118,12 @@ pub struct ENode {
     /// node so it survives deselect, undo and a save.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hud_color: Option<[f32; 3]>,
+    /// Which of this node's inputs the manipulators of the nodes above it
+    /// come through (the viewer bar's `via` menu). `None` = any, the first
+    /// that reaches. See `EditorGraph::hud_path`. Presentation, like
+    /// `hud_color`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hud_input: Option<u32>,
 }
 
 // ---- Expression patching ------------------------------------------------
@@ -453,6 +459,7 @@ impl ENode {
             range: None,
             tension: 1.0,
             hud_color: None,
+            hud_input: None,
         }
     }
 }
@@ -962,6 +969,95 @@ impl EditorGraph {
         }
         self.prune_groups();
         true
+    }
+
+    /// The input of `id` its upstream HUDs are told to come through, while
+    /// it is wired. A choice left on an unplugged input counts for nothing.
+    pub fn hud_via(&self, id: u64) -> Option<usize> {
+        let i = self.node(id)?.hud_input? as usize;
+        self.input_of(id, i).map(|_| i)
+    }
+
+    /// The way from the viewed node up to `target`, viewer first: each node
+    /// on it and the input the walk leaves it through. `chosen` keeps to the
+    /// inputs picked with [`Self::hud_via`]; `None` = no such way.
+    fn path_to(&self, target: u64, chosen: bool) -> Option<Vec<(u64, usize)>> {
+        fn dfs(
+            g: &EditorGraph,
+            cur: u64,
+            out: usize,
+            target: u64,
+            chosen: bool,
+            visited: &mut std::collections::HashSet<(u64, usize)>,
+            path: &mut Vec<(u64, usize)>,
+        ) -> bool {
+            if cur == target {
+                return true;
+            }
+            // Per OUTPUT: the same Extract reached through another of its
+            // outputs is another path.
+            if !visited.insert((cur, out)) {
+                return false;
+            }
+            let Some(n) = g.node(cur) else { return false };
+            let via = if chosen { g.hud_via(cur) } else { None };
+            for i in 0..n.kind.input_count() {
+                if via.is_some_and(|v| v != i) || !crate::feeds_output(&n.kind, i, out) {
+                    continue;
+                }
+                if let Some(srcn) = g.input_of(cur, i) {
+                    path.push((cur, i));
+                    if dfs(g, srcn, g.out_of(cur, i) as usize, target, chosen, visited, path) {
+                        return true;
+                    }
+                    path.pop();
+                }
+            }
+            false
+        }
+        let viewer = self.active_view()?;
+        let mut path = Vec::new();
+        let out = self.active_view_out() as usize;
+        dfs(self, viewer, out, target, chosen, &mut Default::default(), &mut path).then_some(path)
+    }
+
+    /// The way a manipulator of `target` comes down to the viewer: through
+    /// the chosen inputs where they reach it, else the first way there is (a
+    /// tool that keeps working on a hidden HUD's node still needs the map).
+    pub fn hud_path(&self, target: u64) -> Option<Vec<(u64, usize)>> {
+        self.path_to(target, true).or_else(|| self.path_to(target, false))
+    }
+
+    /// Is `target` in the picture, but only through inputs its HUD is not
+    /// to come through? A node outside the picture is never hidden here.
+    pub fn hud_blocked(&self, target: u64) -> bool {
+        self.nodes.values().any(|n| n.hud_input.is_some())
+            && self.path_to(target, true).is_none()
+            && self.path_to(target, false).is_some()
+    }
+
+    /// The node the viewer bar's `via` menu speaks for: a selected one with
+    /// several wired inputs, else the first of those up from the view.
+    pub fn hud_fork(&self, selected: &[u64]) -> Option<u64> {
+        let wired = |id: u64| -> Vec<usize> {
+            let n = self.node(id).map_or(0, |n| n.kind.input_count());
+            (0..n).filter(|i| self.input_of(id, *i).is_some()).collect()
+        };
+        if let Some(id) =
+            selected.iter().copied().find(|id| wired(*id).len() > 1 && self.hud_path(*id).is_some())
+        {
+            return Some(id);
+        }
+        let mut cur = self.active_view()?;
+        for _ in 0..=self.nodes.len() {
+            let w = wired(cur);
+            match w[..] {
+                [] => return None,
+                [i] => cur = self.input_of(cur, i)?,
+                _ => return Some(cur),
+            }
+        }
+        None
     }
 
     /// Exchange the wires on two of a node's inputs — a Blend's + and −,

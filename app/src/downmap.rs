@@ -228,44 +228,9 @@ pub(crate) fn downstream_map(
     t: u64,
     uv: &dyn Fn(u64) -> Option<Arc<UvGrid>>,
 ) -> DownMap {
-    // The path, viewer first: (node, the input the walk left it through).
-    #[allow(clippy::too_many_arguments)]
-    fn dfs(
-        g: &crate::editor::EditorGraph,
-        cur: u64,
-        out: usize,
-        target: u64,
-        visited: &mut std::collections::HashSet<(u64, usize)>,
-        path: &mut Vec<(u64, usize)>,
-    ) -> bool {
-        if cur == target {
-            return true;
-        }
-        if !visited.insert((cur, out)) {
-            return false;
-        }
-        let Some(n) = g.node(cur) else { return false };
-        for i in 0..n.kind.input_count() {
-            if !crate::feeds_output(&n.kind, i, out) {
-                continue;
-            }
-            if let Some(srcn) = g.input_of(cur, i) {
-                path.push((cur, i));
-                if dfs(g, srcn, g.out_of(cur, i) as usize, target, visited, path) {
-                    return true;
-                }
-                path.pop();
-            }
-        }
-        false
-    }
     let mut m = DownMap { steps: Vec::new() };
-    let Some(viewer) = g.active_view() else { return m };
-    let mut path = Vec::new();
-    let mut visited = std::collections::HashSet::new();
-    if !dfs(g, viewer, g.active_view_out() as usize, target, &mut visited, &mut path) {
-        return m;
-    }
+    // The path, viewer first: (node, the input the walk left it through).
+    let Some(path) = g.hud_path(target) else { return m };
     // Nearest the node first.
     for &(id, input) in path.iter().rev() {
         let warp = matches!(

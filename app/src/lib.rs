@@ -5758,53 +5758,12 @@ fn downstream_proj(
     res: &dyn Fn(u64) -> (f32, f32),
     t: u64,
 ) -> H3 {
-    #[allow(clippy::too_many_arguments)]
-    fn dfs(
-        g: &editor::EditorGraph,
-        cur: u64,
-        out: usize,
-        target: u64,
-        res: &dyn Fn(u64) -> (f32, f32),
-        t: u64,
-        visited: &mut std::collections::HashSet<(u64, usize)>,
-        acc: &mut H3,
-    ) -> bool {
-        if cur == target {
-            return true;
-        }
-        // Per OUTPUT: the same Extract reached through another of its
-        // outputs is another path.
-        if !visited.insert((cur, out)) {
-            return false;
-        }
-        let Some(n) = g.node(cur) else { return false };
-        for i in 0..n.kind.input_count() {
-            if !feeds_output(&n.kind, i, out) {
-                continue;
-            }
-            if let Some(srcn) = g.input_of(cur, i) {
-                let src_out = g.out_of(cur, i) as usize;
-                if dfs(g, srcn, src_out, target, res, t, visited, acc) {
-                    // Unwinding target -> viewer: outer maps compose left.
-                    *acc = h_mul(&node_step_h(g, cur, res, t), acc);
-                    return true;
-                }
-            }
-        }
-        false
-    }
-    let Some(viewer) = egraph.active_view() else { return IDENTITY_H };
-    if viewer == target {
-        return IDENTITY_H;
-    }
     let mut acc = IDENTITY_H;
-    let mut visited = std::collections::HashSet::new();
-    let out = egraph.active_view_out() as usize;
-    if dfs(egraph, viewer, out, target, res, t, &mut visited, &mut acc) {
-        acc
-    } else {
-        IDENTITY_H
+    for (id, _) in egraph.hud_path(target).unwrap_or_default() {
+        // Viewer first: the maps nearer the viewer compose on the left.
+        acc = h_mul(&acc, &node_step_h(egraph, id, res, t));
     }
+    acc
 }
 
 /// Does input `input` of a node make its output `out`? Every input feeds
@@ -13836,6 +13795,7 @@ impl Gfx {
             Vec::new()
         };
         shown.extend(self.gizmo_pinned.iter().copied());
+        shown.retain(|id| !self.egraph.hud_blocked(*id));
         let mut warps: Vec<u64> = Vec::new();
         for node in shown {
             for w in downmap::warps_between(
@@ -16827,6 +16787,7 @@ impl Gfx {
                 self.prefs.hud_hide = Some(!hidden);
                 save_prefs(&self.prefs);
             }
+            self.hud_via_ui(ui);
             let vectors = self.prefs.geo_hud.unwrap_or(true);
             if ui
                 .selectable_label(vectors, egui::RichText::new("vectors").small())
@@ -17345,6 +17306,8 @@ impl Gfx {
                 }
             }
             self.gizmo_pinned.retain(|id| self.egraph.node(*id).is_some());
+            // Only what comes through the inputs picked for it (`via`).
+            selected.retain(|id| !self.egraph.hud_blocked(*id));
             // Screen <-> output-pixel conversions for the viewer rect.
             let out_to_pts = |o: egui::Vec2| -> egui::Pos2 {
                 rect.min + egui::vec2(o.x / owf * rect.width(), o.y / ohf * rect.height())
@@ -17885,6 +17848,7 @@ impl Gfx {
                 }
             }
         }
+        shown.retain(|id| !self.egraph.hud_blocked(*id));
         for node in &shown {
             let owf = ow as f32;
             let ohf = oh as f32;
@@ -20044,6 +20008,59 @@ impl Gfx {
         });
     }
 
+    /// The viewer bar's `via` menu: which input of a node with several the
+    /// manipulators of the nodes above it come through. Greyed out when
+    /// nothing in the picture forks.
+    fn hud_via_ui(&mut self, ui: &mut egui::Ui) {
+        let small = |s: String| egui::RichText::new(s).small();
+        let Some(id) = self.egraph.hud_fork(&self.selected) else {
+            ui.add_enabled_ui(false, |ui| {
+                let _ = ui.small_button("hud via: any");
+            });
+            return;
+        };
+        let g = &self.egraph;
+        let Some(n) = g.node(id) else { return };
+        let via = g.hud_via(id);
+        let source = |i: usize| g.input_of(id, i).and_then(|s| g.node(s)).map(editor::display_label);
+        let rows: Vec<(u32, String)> = (0..n.kind.input_count())
+            .filter_map(|i| Some((i as u32, format!("{} \u{00b7} {}", n.kind.input_label(i), source(i)?))))
+            .collect();
+        let text = match via {
+            Some(i) => format!("hud via: {}", source(i).unwrap_or_default()),
+            None => "hud via: any".to_string(),
+        };
+        let name = editor::display_label(n);
+        let mut pick = via.map(|i| i as u32);
+        let was = pick;
+        let r = ui
+            .menu_button(small(text), |ui| {
+                ui.set_min_width(180.0);
+                ui.label(small(format!("{name}: upstream HUDs come through")).weak());
+                for (v, label) in
+                    std::iter::once((None, "any input".to_string())).chain(rows.into_iter().map(|(i, l)| (Some(i), l)))
+                {
+                    let row = ui.selectable_label(pick == v, small(label));
+                    widgets::note_rect(ui, egui::Id::new(("hud-via-row", v)), row.rect);
+                    if row.clicked() {
+                        pick = v;
+                        ui.close();
+                    }
+                }
+            })
+            .response;
+        widgets::note_rect(ui, egui::Id::new("hud-via-rect"), r.rect);
+        r.on_hover_text(format!(
+            "which input of {name} the manipulators of the nodes above it come through: \
+             the others' step aside. Select another node with several inputs to set its own."
+        ));
+        if pick != was {
+            if let Some(n) = self.egraph.node_mut(id) {
+                n.hud_input = pick;
+            }
+        }
+    }
+
     /// Is this a roto whose picked shape is still being drawn (no points
     /// yet, or not closed)?
     fn roto_drawing(&self, ctx: &egui::Context, node: u64) -> bool {
@@ -20253,6 +20270,7 @@ impl Gfx {
                 }
             }
         }
+        sel.retain(|id| !self.egraph.hud_blocked(*id));
         let t = self.eval_tick();
         self.geo_hud_refresh(&sel, w as f32, h as f32, t);
         self.geo_hud_items(&sel, w as f32, h as f32, t)
@@ -26137,6 +26155,47 @@ mod tests {
                 10.0 * (k + 1) as f32
             );
         }
+    }
+
+    /// Grid -> a Transform into a Blend's fg, and the same Grid straight into
+    /// its bg through another: the Blend's chosen input decides which way the
+    /// Grid's HUD comes down, and a node only on the other input is hidden.
+    #[test]
+    fn a_chosen_input_is_the_way_upstream_huds_come() {
+        let mut g = editor::EditorGraph::default();
+        let z = egui::Pos2::ZERO;
+        let plate = g.add(NodeKind::Grid(Default::default()), z);
+        let xf = |g: &mut editor::EditorGraph, x: f32| {
+            let t = g.add(
+                NodeKind::Transform(TransformParams { translate: [x, 0.0], ..Default::default() }),
+                z,
+            );
+            g.connect(t, 0, plate);
+            t
+        };
+        let (a, b) = (xf(&mut g, 10.0), xf(&mut g, 20.0));
+        let blend = g.add(NodeKind::blend(), z);
+        g.connect(blend, 0, a);
+        g.connect(blend, 1, b);
+        let end = xf(&mut g, 1.0);
+        g.connect(end, 0, blend);
+        g.view = Some(end);
+        let at = |g: &editor::EditorGraph| {
+            apply_h(&downstream_proj(g, plate, &|_| (100.0, 100.0), 0), egui::Vec2::ZERO).x.round()
+        };
+        assert_eq!(g.hud_fork(&[]), Some(blend), "a one-input node above the fork is walked past");
+        assert_eq!(at(&g), 11.0);
+        for id in [a, b, plate, blend, end] {
+            assert!(!g.hud_blocked(id), "nothing chosen hides nothing");
+        }
+        g.node_mut(blend).unwrap().hud_input = Some(1);
+        assert_eq!(at(&g), 21.0, "through the chosen input");
+        assert!(g.hud_blocked(a) && !g.hud_blocked(b) && !g.hud_blocked(plate));
+        assert!(!g.hud_blocked(blend) && !g.hud_blocked(end));
+        // A choice left on an input nothing is wired to counts for nothing.
+        g.disconnect_input(blend, 1);
+        assert!(!g.hud_blocked(a));
+        assert_eq!(at(&g), 11.0);
     }
 
     #[test]

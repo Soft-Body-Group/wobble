@@ -157,7 +157,13 @@ impl Gfx {
                             } else {
                                 "deselect (manipulators follow the selection)"
                             };
-                            let (close, pick) = chip(ui, *id, 0, editor::display_label(n), hint);
+                            let label = editor::display_label(n);
+                            let label = match self.egraph.hud_blocked(*id) {
+                                // Its manipulators are up nowhere: say why.
+                                true => format!("{label} (hidden: hud via)"),
+                                false => label,
+                            };
+                            let (close, pick) = chip(ui, *id, 0, label, hint);
                             if close {
                                 unpin = Some(*id);
                             }

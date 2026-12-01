@@ -564,6 +564,17 @@ impl Gfx {
                 let c = self.node_point_on_screen(tid, (0.5 * nw, 0.5 * nh));
                 self.test.pos = Some(c);
                 raw.events.push(egui::Event::PointerMoved(c));
+                // Hover first: a press on the frame the picture changed size
+                // lands before the handle has been laid out under it.
+                let held = egui::Id::new(("click-hover", stage));
+                let n = self.egui_ctx.data_mut(|d| {
+                    let n = d.get_temp_mut_or_default::<u32>(held);
+                    *n += 1;
+                    *n
+                });
+                if n < 12 {
+                    return;
+                }
                 raw.events.push(egui::Event::PointerButton {
                     pos: c,
                     button: egui::PointerButton::Primary,
@@ -602,7 +613,145 @@ impl Gfx {
                     if pass { "PASS" } else { "FAIL" },
                     ratio
                 );
-                std::process::exit(if pass { 0 } else { 1 });
+                if !pass {
+                    std::process::exit(1);
+                }
+                self.test.click = Some(7000);
+            }
+            // `hud via`: the Transform is one input of a Blend; its HUD is
+            // told, through the viewer bar's real menu, to come through the
+            // OTHER one, and the pivot drag above then moves nothing. Back
+            // on "any" the same drag moves it again.
+            7000 => {
+                let (tid, _) = self.test.target.unwrap();
+                self.proxy = 1.0;
+                let g = &mut self.egraph;
+                let blend = g.add(NodeKind::blend(), egui::Pos2::ZERO);
+                let blank = g.add(NodeKind::Grid(Default::default()), egui::Pos2::ZERO);
+                g.connect(blend, 0, tid);
+                g.connect(blend, 1, blank);
+                g.view = Some(blend);
+                if let Some(NodeKind::Transform(t)) = g.node_mut(tid).map(|n| &mut n.kind) {
+                    *t = engine::graph::TransformParams::default();
+                }
+                self.selected = vec![tid];
+                self.playback_dirty = true;
+                self.last_engine_graph = None;
+                self.test.proxy_drag.2 = Some(web_time::Instant::now());
+                self.test.click = Some(7001);
+            }
+            // Open the menu, then its row, each once it is on screen.
+            7001 | 7003 | 7011 | 7013 => {
+                if self.test.proxy_drag.2.is_some_and(|t| t.elapsed().as_secs() > 30) {
+                    println!("HUD VIA TEST FAIL: timeout at stage {stage}");
+                    std::process::exit(1);
+                }
+                let id = match stage {
+                    7003 => egui::Id::new(("hud-via-row", Some(1u32))),
+                    7013 => egui::Id::new(("hud-via-row", None::<u32>)),
+                    _ => egui::Id::new("hud-via-rect"),
+                };
+                let Some((r, _)) = widgets::noted_rect(&self.egui_ctx, id) else { return };
+                if !self.layout_settled() || self.comp.output_size().is_none() {
+                    return;
+                }
+                self.test.pos = Some(r.center());
+                raw.events.push(egui::Event::PointerMoved(r.center()));
+                let held = egui::Id::new(("click-hover", stage));
+                let n = self.egui_ctx.data_mut(|d| {
+                    let n = d.get_temp_mut_or_default::<u32>(held);
+                    *n += 1;
+                    *n
+                });
+                if n < 12 {
+                    return;
+                }
+                raw.events.push(egui::Event::PointerButton {
+                    pos: r.center(),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                });
+                self.test.click = Some(stage + 1);
+            }
+            7002 | 7004 | 7012 | 7014 => {
+                raw.events.push(egui::Event::PointerButton {
+                    pos: self.test.pos.unwrap(),
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                });
+                self.test.click = Some(stage + 1);
+            }
+            7005 | 7015 => {
+                let (tid, _) = self.test.target.unwrap();
+                let picked = self.egraph.hud_fork(&[]).and_then(|id| self.egraph.node(id)?.hud_input);
+                let want = if stage == 7005 { Some(1) } else { None };
+                if picked != want {
+                    if self.test.proxy_drag.2.is_some_and(|t| t.elapsed().as_secs() > 30) {
+                        println!("HUD VIA TEST FAIL: the menu picked {picked:?}, wanted {want:?}");
+                        std::process::exit(1);
+                    }
+                    return;
+                }
+                if !self.layout_settled() {
+                    return;
+                }
+                let (nw, nh) = self.node_res_f32(tid).unwrap_or((2048.0, 1080.0));
+                let c = self.node_point_on_screen(tid, (0.5 * nw, 0.5 * nh));
+                self.test.pos = Some(c);
+                raw.events.push(egui::Event::PointerMoved(c));
+                // Hover first: a press on the frame the picture changed size
+                // lands before the handle has been laid out under it.
+                let held = egui::Id::new(("click-hover", stage));
+                let n = self.egui_ctx.data_mut(|d| {
+                    let n = d.get_temp_mut_or_default::<u32>(held);
+                    *n += 1;
+                    *n
+                });
+                if n < 12 {
+                    return;
+                }
+                raw.events.push(egui::Event::PointerButton {
+                    pos: c,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                });
+                self.test.click = Some(stage + 1);
+            }
+            7006 | 7007 | 7016 | 7017 => {
+                let c = self.test.pos.unwrap() + egui::vec2(15.0 * (stage % 10 - 5) as f32, 0.0);
+                raw.events.push(egui::Event::PointerMoved(c));
+                self.test.click = Some(stage + 1);
+            }
+            7008 | 7018 => {
+                let c = self.test.pos.unwrap() + egui::vec2(30.0, 0.0);
+                raw.events.push(egui::Event::PointerButton {
+                    pos: c,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                });
+                self.test.click = Some(stage + 1);
+            }
+            7009 | 7019 => {
+                let (tid, _) = self.test.target.unwrap();
+                let tx = match self.egraph.node(tid).map(|n| &n.kind) {
+                    Some(NodeKind::Transform(t)) => t.translate[0],
+                    _ => 0.0,
+                };
+                if (tx.abs() > 0.5) != (stage == 7019) {
+                    println!("HUD VIA TEST FAIL: stage {stage}, the pivot drag moved {tx:.1}");
+                    std::process::exit(1);
+                }
+                if stage == 7019 {
+                    println!("HUD VIA TEST PASS: the other input's manipulator steps aside, and comes back");
+                    std::process::exit(0);
+                }
+                self.test.proxy_drag.2 = Some(web_time::Instant::now());
+                self.selected = vec![tid];
+                self.test.click = Some(7011);
             }
             _ => {
                 let (tid, _) = self.test.target.unwrap();

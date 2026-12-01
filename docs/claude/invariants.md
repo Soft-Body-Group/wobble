@@ -556,6 +556,12 @@
   derive from it, one through `v` and one through `1 - v`, which is the only
   way a shaped boundary still sums to 1. A slope point lands in TWO bands'
   packed curves, so the editor checks both against `ZONE_PTS` before adding.
+  **The luma axis has no ceiling**: `LUMA_SPAN` is only where it starts; a
+  key's own `span.1` grows past a dragged top boundary (`CurveCfg::open_end`
+  makes the axis-end point give way). A band's matte holds at 1 unless it is
+  `unclamped`; then the bright end carries on up the ramp, by leaving the
+  flat end point out of the PACKED curve (`packed_curve`) and raising the
+  shader's clamp (`luma_cov`). It is a uniform, the dark end always holds.
   The band editor holds points in order (`CurveCfg::keep_order`): a point
   stops at its neighbour, because roles in `bandui::read_back` are read by
   position and a swap would re-mean a corner.
@@ -672,6 +678,12 @@
   drives the popup live (incl. an edge resize, reopen, pinch and the
   double-click reset); the unit tests pin the maths and snapshot the modes
   to `target/cpick_*.png`.
+- **The way a manipulator comes down to the viewer is
+  `EditorGraph::hud_path`**, one walk for `downstream_proj` and `downmap`
+  both. `ENode.hud_input` (the viewer bar's `hud via` menu) keeps it to one
+  input of a node; a node reachable only through the others is
+  `hud_blocked` and every gizmo pass skips it. Two lists of what is shown
+  that disagree about it would draw a handle nobody can grab.
 - **A HUD lists its gestures in the hotkey strip** (`app/src/hudkeys.rs`):
   a HUD with held-key or modifier gestures pushes `hudkeys::key`/`chord`
   rows into `hud_key_list` while it is drawn, and the viewer paints one
