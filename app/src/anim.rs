@@ -2172,6 +2172,10 @@ pub fn channels_for(kind: &NodeKind) -> Vec<Channel> {
     if let NodeKind::Sphere(_) = kind {
         v.extend(crate::nodes::sphere::dyn_channels());
     }
+    // A Diffusion Blur's, as `diffblur.<name>` (`nodes::diffusionblur`).
+    if let NodeKind::DiffusionBlur(_) = kind {
+        v.extend(crate::nodes::diffusionblur::dyn_channels());
+    }
     // A Splat's numbers, as `splat.<name>` (`nodes::splat`).
     if let NodeKind::Splat(_) = kind {
         v.extend(crate::nodes::splat::dyn_channels());
@@ -2517,6 +2521,7 @@ pub fn get(kind: &NodeKind, ch: Channel) -> Option<f32> {
         (NodeKind::GlintKernel(p), _) => return crate::nodes::glintkernel::get(p, ch),
         (NodeKind::BokehKernel(p), _) => return crate::nodes::bokehkernel::get(p, ch),
         (NodeKind::Diffuse(d), _) => return crate::nodes::diffuse::get(d, ch),
+        (NodeKind::DiffusionBlur(d), _) => return crate::nodes::diffusionblur::get(d, ch),
         (NodeKind::LumaKey(k), LumaLo) => k.band(0).lo,
         (NodeKind::LumaKey(k), LumaHi) => k.band(0).hi,
         (NodeKind::TimeRemap(p), TimeRemapFrame) => p.frame,
@@ -2815,6 +2820,7 @@ pub fn set(kind: &mut NodeKind, ch: Channel, v: f32) {
         (NodeKind::GlintKernel(p), _) => crate::nodes::glintkernel::set(p, ch, v),
         (NodeKind::BokehKernel(p), _) => crate::nodes::bokehkernel::set(p, ch, v),
         (NodeKind::Diffuse(d), _) => crate::nodes::diffuse::set(d, ch, v),
+        (NodeKind::DiffusionBlur(d), _) => crate::nodes::diffusionblur::set(d, ch, v),
         (NodeKind::LumaKey(k), LumaLo) => k.band_mut(0).lo = v,
         (NodeKind::LumaKey(k), LumaHi) => k.band_mut(0).hi = v,
         (NodeKind::TimeRemap(p), TimeRemapFrame) => p.frame = v,

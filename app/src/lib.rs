@@ -24812,6 +24812,11 @@ impl Gfx {
                             hud_drag_out = Some(h);
                         }
                     }
+                    NodeKind::DiffusionBlur(d) => {
+                        if let Some(h) = nodes::diffusionblur::panel(ui, &mut rcx, d) {
+                            hud_drag_out = Some(h);
+                        }
+                    }
                     NodeKind::Blur(b) => {
                         if let Some(h) = nodes::blur::panel(ui, &mut rcx, b) {
                             hud_drag_out = Some(h);

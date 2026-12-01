@@ -263,6 +263,7 @@ fn vec4_slots_for(kind: &NodeKind) -> usize {
         NodeKind::HighlightRebuild(_) => crate::graph::HighlightRebuildParams::VEC4_SLOTS,
         NodeKind::Convolve(_) => crate::graph::ConvolveParams::VEC4_SLOTS,
         NodeKind::Diffuse(_) => crate::graph::DiffuseParams::VEC4_SLOTS,
+        NodeKind::DiffusionBlur(_) => crate::graph::DiffusionBlurParams::VEC4_SLOTS,
         // One header vec4 (scale, seed) then a block per field node: a
         // whole sub-graph's numbers live inside the owning node's span, so
         // editing any of them is a param write and never a recompile.
@@ -2206,6 +2207,7 @@ fn emit(
         NodeKind::HighlightRebuild(p) => p.emit(&mut Emit::new(cx, node, tkey, pos, body, tmp, on_path)),
         NodeKind::EdgeDetect(p) => p.emit(&mut Emit::new(cx, node, tkey, pos, body, tmp, on_path)),
         NodeKind::Diffuse(d) => d.emit(&mut Emit::new(cx, node, tkey, pos, body, tmp, on_path)),
+        NodeKind::DiffusionBlur(d) => d.emit(&mut Emit::new(cx, node, tkey, pos, body, tmp, on_path)),
         NodeKind::Defocus(_) => {
             // A filter's output texture is a pass boundary: just sample it.
             let idx = cx.bind(SourceBinding::Blur((node, tkey)));
@@ -5288,6 +5290,9 @@ mod tests {
         validate_wgsl("diffuse::DOWN_WGSL", crate::nodes::diffuse::DOWN_WGSL);
         validate_wgsl("diffuse::UP_WGSL", crate::nodes::diffuse::UP_WGSL);
         validate_wgsl("diffuse::COMP_WGSL", crate::nodes::diffuse::COMP_WGSL);
+        validate_wgsl("diffusionblur::DOWN_WGSL", crate::nodes::diffusionblur::DOWN_WGSL);
+        validate_wgsl("diffusionblur::UP_WGSL", crate::nodes::diffusionblur::UP_WGSL);
+        validate_wgsl("diffusionblur::COMP_WGSL", crate::nodes::diffusionblur::COMP_WGSL);
         validate_wgsl("blur::WGSL", crate::nodes::blur::WGSL);
         validate_wgsl("dilate::WGSL", crate::nodes::dilate::WGSL);
     }

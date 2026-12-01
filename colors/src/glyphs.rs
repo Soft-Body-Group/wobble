@@ -99,6 +99,7 @@ pub enum Icon {
     CameraTrack,
     Convolve,
     Diffuse,
+    DiffusionBlur,
     Dilate,
     Transform,
     Reformat,
@@ -241,6 +242,7 @@ pub const NODES: &[Node] = &[
     n(Icon::CameraTrack, "CameraTrack", Slot::node_camera_track),
     n(Icon::Convolve, "Convolve", Slot::node_convolve),
     n(Icon::Diffuse, "Diffuse", Slot::node_diffuse),
+    n(Icon::DiffusionBlur, "Diffusion Blur", Slot::node_diffusion_blur),
     n(Icon::Dilate, "Dilate", Slot::node_dilate),
     n(Icon::EdgeExtend, "EdgeExtend", Slot::node_edge_extend),
     n(Icon::Transform, "Transform", Slot::node_transform),
@@ -589,6 +591,7 @@ fn body(painter: &Painter, icon: Icon, sp: Pos2, r: f32, scale: f32, fill: Color
         Icon::CameraTrack => camera_track(painter, sp, r, fill, stroke),
         Icon::Convolve => convolve(painter, sp, r, fill, stroke),
         Icon::Diffuse => diffuse(painter, sp, r, fill, stroke),
+        Icon::DiffusionBlur => diffusionblur(painter, sp, r, fill, stroke),
         Icon::CornerPin => {
             // Trapezoid: a plane in perspective.
             let pts = vec![
@@ -1222,6 +1225,13 @@ fn diffuse(painter: &Painter, c: Pos2, r: f32, fill: Color32, stroke: Stroke) {
         let y = c.y + r * dy;
         painter.line_segment([Pos2::new(c.x - r * w, y), Pos2::new(c.x + r * w, y)], stroke);
     }
+}
+
+/// `app/src/nodes/diffusionblur.rs` `glyph`.
+fn diffusionblur(painter: &Painter, c: Pos2, r: f32, fill: Color32, stroke: Stroke) {
+    painter.circle(c, r, fill, stroke);
+    painter.circle_stroke(c, r * 0.5, stroke);
+    painter.circle_filled(c, r * 0.22, stroke.color);
 }
 
 /// `app/src/nodes/softcrop.rs` `glyph`.

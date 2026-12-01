@@ -59,6 +59,7 @@ pub mod contrast;
 pub mod edgeextend;
 pub mod glint;
 pub mod diffuse;
+pub mod diffusionblur;
 pub mod gradient;
 pub mod gridwarp;
 pub mod warp;

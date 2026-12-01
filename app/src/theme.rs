@@ -473,6 +473,7 @@ slots! {
         node_highlight_rebuild: "HighlightRebuild" = shade(S::family_filter, rgb(0xb8, 0xa8, 0x5c));
         node_edge_detect: "EdgeDetect" = shade(S::family_filter, rgb(0x5c, 0x9c, 0xa8));
         node_diffuse: "Diffuse" = shade(S::family_filter, rgb(0x6f, 0x86, 0x96));
+        node_diffusion_blur: "Diffusion Blur" = shade(S::family_filter, rgb(0x5c, 0x8c, 0x9e));
         node_glow: "Glow" = shade(S::family_filter, rgb(0x9a, 0x7f, 0x2f));
         node_godrays: "Godrays" = shade(S::family_filter, rgb(0xb4, 0xa0, 0x52));
         node_lens_flare: "Lens Flare" = shade(S::family_filter, rgb(0x9c, 0xb0, 0xc8));

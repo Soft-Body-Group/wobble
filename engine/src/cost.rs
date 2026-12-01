@@ -326,6 +326,7 @@ mod tests {
                 ..Default::default()
             }),
             NodeKind::Diffuse(Default::default()),
+            NodeKind::DiffusionBlur(Default::default()),
             NodeKind::Dilate(Default::default()),
             NodeKind::Shader(Default::default()),
             NodeKind::blend(),

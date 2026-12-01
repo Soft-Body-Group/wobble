@@ -1075,6 +1075,7 @@ pub fn node_catalog() -> Vec<NodeEntry> {
         e(Filter, "HighlightRebuild", false, |_| NodeKind::HighlightRebuild(Default::default())),
         e(Filter, "EdgeDetect", false, |_| NodeKind::EdgeDetect(Default::default())),
         e(Filter, "Diffuse", false, |_| NodeKind::Diffuse(Default::default())),
+        e(Filter, "Diffusion Blur", false, |_| NodeKind::DiffusionBlur(Default::default())),
         e(Filter, "Lightwrap", false, |_| NodeKind::Lightwrap(Default::default())),
         // An environment's light added to the plate through its normals
         // (a Normals node's, or any normal map): diffuse and specular.
@@ -2031,6 +2032,7 @@ pub fn type_color(kind: &NodeKind) -> Color32 {
         NodeKind::HighlightRebuild(_) => t::node_highlight_rebuild(),
         NodeKind::Convolve(_) => t::node_convolve(),
         NodeKind::Diffuse(_) => t::node_diffuse(),
+        NodeKind::DiffusionBlur(_) => t::node_diffusion_blur(),
         NodeKind::Blend { .. } => t::node_blend(),
         // A dot takes the colour of the WIRE it sits on, because that is
         // all it is — the eye should read it as a bend, not as an operator.
@@ -2531,6 +2533,7 @@ pub(crate) fn paint_body(
         NodeKind::CamTrack(_) => crate::nodes::camtrack::glyph(&painter, sp, r, fill, stroke),
         NodeKind::EdgeDetect(_) => crate::nodes::edgedetect::glyph(&painter, sp, r, fill, stroke),
         NodeKind::Diffuse(_) => crate::nodes::diffuse::glyph(&painter, sp, r, fill, stroke),
+        NodeKind::DiffusionBlur(_) => crate::nodes::diffusionblur::glyph(&painter, sp, r, fill, stroke),
         NodeKind::CornerPin(_) => {
             // Trapezoid: a plane in perspective.
             let pts = vec![

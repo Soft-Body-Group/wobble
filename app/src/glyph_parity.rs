@@ -91,6 +91,7 @@ fn icon_of(kind: &NodeKind) -> Option<Icon> {
         NodeKind::CamTrack(_) => Icon::CameraTrack,
         NodeKind::Convolve(_) => Icon::Convolve,
         NodeKind::Diffuse(_) => Icon::Diffuse,
+        NodeKind::DiffusionBlur(_) => Icon::DiffusionBlur,
         NodeKind::Dilate(_) => Icon::Dilate,
         NodeKind::Transform(_) => Icon::Transform,
         NodeKind::Reformat(_) => Icon::Reformat,

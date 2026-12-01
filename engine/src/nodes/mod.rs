@@ -53,6 +53,7 @@ pub mod normals;
 pub mod relight;
 pub mod glint;
 pub mod diffuse;
+pub mod diffusionblur;
 pub mod glow;
 pub mod godrays;
 pub mod lensflare;
@@ -187,6 +188,9 @@ pub fn builtin_pass_wgsl() -> Vec<&'static str> {
         diffuse::DOWN_WGSL,
         diffuse::UP_WGSL,
         diffuse::COMP_WGSL,
+        diffusionblur::DOWN_WGSL,
+        diffusionblur::UP_WGSL,
+        diffusionblur::COMP_WGSL,
         lightwrap::PACK_H_WGSL,
         lightwrap::V_WGSL,
         lightwrap::COMP_WGSL,

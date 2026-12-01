@@ -60,6 +60,7 @@ pub use crate::nodes::median::{MedianParams, MEDIAN_EXACT, MEDIAN_MAX};
 pub use crate::nodes::highlightrebuild::{HighlightRebuildParams, HLR_RADIUS_MAX};
 pub use crate::nodes::edgedetect::{EdgeDetectParams, EdgeOp, EdgeOutput, EDGE_SIZE_MAX};
 pub use crate::nodes::diffuse::DiffuseParams;
+pub use crate::nodes::diffusionblur::{DiffusionBlurMode, DiffusionBlurParams};
 pub use crate::nodes::saturation::{SatDomain, SatLuma, SatParams};
 pub use crate::nodes::contrast::{ContrastDomain, ContrastParams};
 pub use crate::nodes::blank::BlankParams;
@@ -219,6 +220,9 @@ pub enum NodeKind {
     /// Mist and haze: light scattered into a soft halo, ramped by an
     /// optional depth pass. See [`crate::nodes::diffuse`].
     Diffuse(DiffuseParams),
+    /// The average of several blurs at exponentially growing sizes, off one
+    /// pyramid. See [`crate::nodes::diffusionblur`].
+    DiffusionBlur(DiffusionBlurParams),
     /// Combine two mattes into one — union, intersect, subtract, difference
     /// (see [`MatteOp`]). Both inputs are matte ports and so is the output,
     /// so a chain of these is matte algebra with wires: keys, splines,
@@ -6726,6 +6730,7 @@ impl NodeKind {
             NodeKind::HighlightRebuild(_) => HighlightRebuildParams::INPUTS,
             NodeKind::Convolve(_) => ConvolveParams::INPUTS,
             NodeKind::Diffuse(_) => DiffuseParams::INPUTS,
+            NodeKind::DiffusionBlur(_) => DiffusionBlurParams::INPUTS,
             NodeKind::Dilate(_) => DilateParams::INPUTS,
             // Image 0 + mask 1 + depth 2 + bokeh kernel 3 + modulate 4.
             // Depth is a full image port (an arbitrary branch renders into
@@ -6781,6 +6786,7 @@ impl NodeKind {
             NodeKind::HighlightRebuild(p) => Some(p),
             NodeKind::Convolve(p) => Some(p),
             NodeKind::Diffuse(p) => Some(p),
+            NodeKind::DiffusionBlur(p) => Some(p),
             NodeKind::Lightwrap(p) => Some(p),
             NodeKind::Relight(p) => Some(p),
             NodeKind::MotionBlur(p) => Some(p),
@@ -6834,6 +6840,7 @@ impl NodeKind {
             NodeKind::HighlightRebuild(_) => HighlightRebuildParams::MASK_INPUT,
             NodeKind::Convolve(_) => ConvolveParams::MASK_INPUT,
             NodeKind::Diffuse(_) => DiffuseParams::MASK_INPUT,
+            NodeKind::DiffusionBlur(_) => DiffusionBlurParams::MASK_INPUT,
             NodeKind::Grain(_) => GrainParams::MASK_INPUT,
             NodeKind::Dilate(_) => DilateParams::MASK_INPUT,
             NodeKind::Mask | NodeKind::Keyer(_) => Some(1),
@@ -8030,6 +8037,7 @@ impl NodeKind {
             NodeKind::HighlightRebuild(_) => HighlightRebuildParams::NAME,
             NodeKind::Convolve(_) => ConvolveParams::NAME,
             NodeKind::Diffuse(_) => DiffuseParams::NAME,
+            NodeKind::DiffusionBlur(_) => DiffusionBlurParams::NAME,
             NodeKind::Blend { .. } => "Blend",
             NodeKind::CornerPin(_) => "CornerPin",
             NodeKind::Stabilize(_) => StabilizeParams::NAME,
@@ -8198,6 +8206,7 @@ impl NodeKind {
             NodeKind::HighlightRebuild(p) => p.topo_tag(),
             NodeKind::Convolve(p) => p.topo_tag(),
             NodeKind::Diffuse(d) => d.topo_tag(),
+            NodeKind::DiffusionBlur(d) => d.topo_tag(),
             NodeKind::CornerPin(_) => 7,
             NodeKind::Stabilize(p) => p.topo_tag(),
             NodeKind::CamTrack(p) => p.topo_tag(),

@@ -282,6 +282,7 @@ pub fn tiles_for(kind: &NodeKind) -> usize {
         NodeKind::CamTrack(_) => crate::nodes::camtrack::TILES,
         NodeKind::Convolve(_) => crate::nodes::convolve::TILES,
         NodeKind::Diffuse(_) => crate::nodes::diffuse::TILES,
+        NodeKind::DiffusionBlur(_) => crate::nodes::diffusionblur::TILES,
         NodeKind::Gradient(_) => crate::nodes::gradient::TILES,
         NodeKind::Grain(_) => crate::nodes::grain::TILES,
         NodeKind::Starfield(_) => crate::nodes::starfield::TILES,

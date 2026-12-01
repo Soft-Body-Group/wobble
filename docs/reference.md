@@ -127,6 +127,19 @@ mist behind it. The `~` port is a modulate matte that scales the same
 weight by hand. Unwired, depth and modulate cost nothing; wired, one
 full-res pass.
 
+### Diffusion Blur
+
+The average of several blurs, each `growth` times the size of the one
+before: `size` is the widest (a sigma in pixels, like Blur's), `blurs` is
+how many (fractional: the last one fades in, so it keys smoothly), `mix`
+how much is used. A sharp core with a long soft tail; `combine` either
+replaces the picture (light is spread, none added) or adds on top as a glow.
+No blur is run per size: the picture goes down one pyramid and back up, each
+level is a gaussian of known variance, a blur of any size is a mix of the
+two levels either side of it, and the whole average is one weight per
+level, so size and count cost nothing. Every control is a uniform. For
+mist, depth or a veil colour, use Diffuse.
+
 ### Input formats
 
 `engine::decode::SUPPORTED_EXTS` is the single list the browser filter, the
