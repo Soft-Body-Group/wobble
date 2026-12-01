@@ -82,6 +82,7 @@ fn icon_of(kind: &NodeKind) -> Option<Icon> {
         NodeKind::Glow(_) => Icon::Glow,
         NodeKind::Godrays(_) => Icon::Godrays,
         NodeKind::LensFlare(_) => Icon::LensFlare,
+        NodeKind::LightLeak(_) => Icon::LightLeak,
         NodeKind::EdgeExtend(_) => Icon::EdgeExtend,
         NodeKind::Glint(_) => Icon::Glint,
         NodeKind::EdgeDetect(_) => Icon::EdgeDetect,

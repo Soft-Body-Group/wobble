@@ -53,6 +53,7 @@ pub use crate::nodes::dilate::{DilateParams, DILATE_MAX};
 pub use crate::nodes::glow::{GlowMode, GlowParams};
 pub use crate::nodes::godrays::GodraysParams;
 pub use crate::nodes::lensflare::LensFlareParams;
+pub use crate::nodes::lightleak::{LeakLook, LightLeakParams};
 pub use crate::nodes::edgeextend::{EdgeExtendParams, ExtendMode, EXTEND_MAX};
 pub use crate::nodes::glint::GlintParams;
 pub use crate::nodes::convolve::{ConvolveParams, ConvolvePreset, ConvolveRes, CONVOLVE_MAX};
@@ -201,6 +202,9 @@ pub enum NodeKind {
     /// A lens flare off a light point, fused over the picture. See
     /// [`crate::nodes::lensflare`].
     LensFlare(LensFlareParams),
+    /// Film light leaks, over the picture or alone. See
+    /// [`crate::nodes::lightleak`].
+    LightLeak(LightLeakParams),
     /// Spreads a matte's edge colours outward, or pulls them in from
     /// further inside. See [`crate::nodes::edgeextend`].
     EdgeExtend(EdgeExtendParams),
@@ -6765,6 +6769,7 @@ impl NodeKind {
             NodeKind::Glow(_) => GlowParams::INPUTS,
             NodeKind::Godrays(_) => GodraysParams::INPUTS,
             NodeKind::LensFlare(_) => LensFlareParams::INPUTS,
+            NodeKind::LightLeak(_) => LightLeakParams::INPUTS,
             NodeKind::EdgeExtend(_) => EdgeExtendParams::INPUTS,
             NodeKind::Glint(_) => GlintParams::INPUTS,
             NodeKind::EdgeDetect(_) => EdgeDetectParams::INPUTS,
@@ -6875,6 +6880,7 @@ impl NodeKind {
             NodeKind::Glow(_) => GlowParams::MASK_INPUT,
             NodeKind::Godrays(_) => GodraysParams::MASK_INPUT,
             NodeKind::LensFlare(_) => LensFlareParams::MASK_INPUT,
+            NodeKind::LightLeak(_) => LightLeakParams::MASK_INPUT,
             NodeKind::EdgeExtend(_) => EdgeExtendParams::MASK_INPUT,
             NodeKind::Glint(_) => GlintParams::MASK_INPUT,
             NodeKind::EdgeDetect(_) => EdgeDetectParams::MASK_INPUT,
@@ -8072,6 +8078,7 @@ impl NodeKind {
             NodeKind::Glow(_) => GlowParams::NAME,
             NodeKind::Godrays(_) => GodraysParams::NAME,
             NodeKind::LensFlare(_) => LensFlareParams::NAME,
+            NodeKind::LightLeak(_) => LightLeakParams::NAME,
             NodeKind::EdgeExtend(_) => EdgeExtendParams::NAME,
             NodeKind::Glint(_) => GlintParams::NAME,
             NodeKind::EdgeDetect(_) => EdgeDetectParams::NAME,
@@ -8241,6 +8248,7 @@ impl NodeKind {
             NodeKind::Glow(gl) => gl.topo_tag(),
             NodeKind::Godrays(p) => p.topo_tag(),
             NodeKind::LensFlare(p) => p.topo_tag(),
+            NodeKind::LightLeak(p) => p.topo_tag(),
             NodeKind::EdgeExtend(p) => p.topo_tag(),
             NodeKind::Glint(gl) => gl.topo_tag(),
             NodeKind::EdgeDetect(p) => p.topo_tag(),

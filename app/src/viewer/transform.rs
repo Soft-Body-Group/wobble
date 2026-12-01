@@ -355,6 +355,64 @@ impl Gfx {
                         }
                     }
                 }
+                // A light leak's way in: dragged like the flare's light,
+                // with a tick on each leak's place and the way it faces,
+                // brighter the more it is lit at this frame.
+                NodeKind::LightLeak(mut ll) => {
+                    let before = ll;
+                    let (w, h) = size;
+                    let at = to_screen(egui::vec2(ll.source[0] * w, ll.source[1] * h));
+                    let rs = ui.interact(
+                        egui::Rect::from_center_size(at, egui::vec2(30.0, 30.0)),
+                        ui.id().with(("lightleak-src", node)),
+                        egui::Sense::drag(),
+                    );
+                    let hot = rs.hovered() || rs.dragged();
+                    let now = engine::graph::LightLeakParams { time: cur_t as f32, ..ll };
+                    for l in now.leaks(w / h.max(1.0)) {
+                        let o = egui::vec2(l.origin[0], l.origin[1]) * h;
+                        let d = egui::vec2(l.dir[0], l.dir[1]) * (l.reach * h);
+                        let dim = 0.15 + 0.6 * l.strength().clamp(0.0, 1.0);
+                        ink.seg(to_screen(o), to_screen(o + d), 1.0, dim, false);
+                    }
+                    ink.circle_stroke(at, 7.0, 1.5, 0.9, hot);
+                    if rs.drag_started() {
+                        if let Some(o) = ui.input(|i| i.pointer.press_origin()) {
+                            ui.ctx().data_mut(|d| {
+                                d.insert_temp(ui.id().with(("lightleak-grab", node)), at - o)
+                            });
+                        }
+                    }
+                    if rs.dragged() {
+                        let grab: egui::Vec2 = ui
+                            .ctx()
+                            .data(|d| d.get_temp(ui.id().with(("lightleak-grab", node))))
+                            .unwrap_or_default();
+                        if let Some(p) = ui.ctx().pointer_latest_pos() {
+                            let o = from_screen(p + grab);
+                            ll.source = [o.x / w, o.y / h];
+                        }
+                    }
+                    if hot {
+                        rs.on_hover_text("where the light gets in — drag to move it");
+                    }
+                    if ll != before {
+                        if let Some(n) = self.egraph.node_mut(node) {
+                            let editor::ENode { kind, anim, .. } = n;
+                            keyed_write_back(
+                                anim,
+                                kind,
+                                &NodeKind::LightLeak(before),
+                                &NodeKind::LightLeak(ll),
+                                cur_t,
+                                &nodes::lightleak::dyn_channels(),
+                                self.autokey,
+                                &patch_driven,
+                                node,
+                            );
+                        }
+                    }
+                }
                 NodeKind::Gradient(mut gp) => {
                     let before = gp.clone();
                     let (w, h) = size;

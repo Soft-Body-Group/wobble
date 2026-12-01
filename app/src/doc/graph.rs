@@ -1364,6 +1364,9 @@ impl EditorGraph {
             if let NodeKind::Grain(p) = &mut kind {
                 p.time = t.unwrap_or(0.0);
             }
+            if let NodeKind::LightLeak(p) = &mut kind {
+                p.time = t.unwrap_or(0.0);
+            }
             // A Plasma's particles are a function of the frame.
             if let NodeKind::Plasma(p) = &mut kind {
                 p.time = t.unwrap_or(0.0);
@@ -1572,6 +1575,7 @@ impl EditorGraph {
                     NodeKind::Planet(p) => p.time = st,
                     NodeKind::Sphere(p) => p.time = st,
                     NodeKind::Grain(p) => p.time = st,
+                    NodeKind::LightLeak(p) => p.time = st,
                     NodeKind::Plasma(p) => p.time = st,
                     NodeKind::Particles(p) => p.time = st,
                     NodeKind::Burnin(p) => p.time = st,

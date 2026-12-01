@@ -2154,6 +2154,10 @@ pub fn channels_for(kind: &NodeKind) -> Vec<Channel> {
     if let NodeKind::LensFlare(_) = kind {
         v.extend(crate::nodes::lensflare::dyn_channels());
     }
+    // A Light Leak's numbers, as `leak.<name>` (`nodes::lightleak`).
+    if let NodeKind::LightLeak(_) = kind {
+        v.extend(crate::nodes::lightleak::dyn_channels());
+    }
     // A Contrast's numbers, as `contrast.<name>` (`nodes::contrast`).
     if let NodeKind::Contrast(_) = kind {
         v.extend(crate::nodes::contrast::dyn_channels());
@@ -2494,6 +2498,7 @@ pub fn get(kind: &NodeKind, ch: Channel) -> Option<f32> {
         (NodeKind::Plasma(p), _) => return crate::nodes::plasma::get(p, ch),
         (NodeKind::Particles(p), _) => return crate::nodes::particles::get(p, ch),
         (NodeKind::LensFlare(p), _) => return crate::nodes::lensflare::get(p, ch),
+        (NodeKind::LightLeak(p), _) => return crate::nodes::lightleak::get(p, ch),
         (NodeKind::Contrast(p), _) => return crate::nodes::contrast::get(p, ch),
         (NodeKind::Burnin(p), _) => return crate::nodes::burnin::get(p, ch),
         (NodeKind::Mirror(p), _) => return crate::nodes::mirror::get(p, ch),
@@ -2793,6 +2798,7 @@ pub fn set(kind: &mut NodeKind, ch: Channel, v: f32) {
         (NodeKind::Plasma(p), _) => crate::nodes::plasma::set(p, ch, v),
         (NodeKind::Particles(p), _) => crate::nodes::particles::set(p, ch, v),
         (NodeKind::LensFlare(p), _) => crate::nodes::lensflare::set(p, ch, v),
+        (NodeKind::LightLeak(p), _) => crate::nodes::lightleak::set(p, ch, v),
         (NodeKind::Contrast(p), _) => crate::nodes::contrast::set(p, ch, v),
         (NodeKind::Burnin(p), _) => crate::nodes::burnin::set(p, ch, v),
         (NodeKind::Mirror(p), _) => crate::nodes::mirror::set(p, ch, v),

@@ -55,6 +55,7 @@ pub mod edgedetect;
 pub mod glow;
 pub mod godrays;
 pub mod lensflare;
+pub mod lightleak;
 pub mod contrast;
 pub mod edgeextend;
 pub mod glint;

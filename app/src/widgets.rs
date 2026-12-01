@@ -282,6 +282,7 @@ pub fn tiles_for(kind: &NodeKind) -> usize {
         NodeKind::Glow(_) => crate::nodes::glow::TILES,
         NodeKind::Godrays(_) => crate::nodes::godrays::TILES,
         NodeKind::LensFlare(_) => crate::nodes::lensflare::TILES,
+        NodeKind::LightLeak(_) => crate::nodes::lightleak::TILES,
         NodeKind::Contrast(_) => crate::nodes::contrast::TILES,
         NodeKind::EdgeExtend(_) => crate::nodes::edgeextend::TILES,
         NodeKind::Glint(_) => crate::nodes::glint::TILES,
@@ -415,6 +416,7 @@ pub fn panel_tabs(kind: &NodeKind) -> Vec<PanelTab> {
         NodeKind::Sphere(_) => crate::nodes::sphere::tabs(),
         NodeKind::Plasma(_) => crate::nodes::plasma::tabs(),
         NodeKind::LensFlare(_) => crate::nodes::lensflare::tabs(),
+        NodeKind::LightLeak(_) => crate::nodes::lightleak::tabs(),
         NodeKind::Contrast(_) => crate::nodes::contrast::tabs(),
         NodeKind::Refract(_) => crate::nodes::refract::tabs(),
         // The box, and the Crop's own bake.
@@ -554,6 +556,7 @@ pub fn tile_rows(kind: &NodeKind) -> usize {
         NodeKind::ColorCompress(_) => crate::nodes::colorcompress::TILE_ROWS,
         NodeKind::Godrays(_) => crate::nodes::godrays::TILE_ROWS,
         NodeKind::LensFlare(_) => crate::nodes::lensflare::TILE_ROWS,
+        NodeKind::LightLeak(_) => crate::nodes::lightleak::TILE_ROWS,
         NodeKind::Planet(_) => crate::nodes::planet::TILE_ROWS,
         NodeKind::Sphere(_) => crate::nodes::sphere::TILE_ROWS,
         NodeKind::Grain(_) => crate::nodes::grain::TILE_ROWS,

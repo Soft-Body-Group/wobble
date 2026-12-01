@@ -312,6 +312,7 @@ mod tests {
             NodeKind::Glow(Default::default()),
             NodeKind::Godrays(Default::default()),
             NodeKind::LensFlare(Default::default()),
+            NodeKind::LightLeak(Default::default()),
             NodeKind::Contrast(Default::default()),
             NodeKind::EdgeExtend(Default::default()),
             NodeKind::Glint(Default::default()),

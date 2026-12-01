@@ -10990,6 +10990,9 @@ impl Gfx {
             NodeKind::Grain(g) if !g.inherit && self.egraph.input_of(id, 0).is_none() => {
                 Some(g.size)
             }
+            NodeKind::LightLeak(g) if !g.inherit && self.egraph.input_of(id, 0).is_none() => {
+                Some(g.size)
+            }
             NodeKind::Noise(n) if !n.inherit => Some(n.size),
             NodeKind::Geo(g) if !g.inherit => Some(g.size),
             // A generator only while nothing feeds it, like Grain: over a
@@ -24831,6 +24834,11 @@ impl Gfx {
                     }
                     NodeKind::LensFlare(p) => {
                         if let Some(h) = nodes::lensflare::panel(ui, &mut rcx, p, &tab, working, ungang, wired[0]) {
+                            hud_drag_out = Some(h);
+                        }
+                    }
+                    NodeKind::LightLeak(p) => {
+                        if let Some(h) = nodes::lightleak::panel(ui, &mut rcx, p, &tab, working, ungang, wired[0]) {
                             hud_drag_out = Some(h);
                         }
                     }

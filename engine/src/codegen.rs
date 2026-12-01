@@ -256,6 +256,7 @@ fn vec4_slots_for(kind: &NodeKind) -> usize {
         NodeKind::Glow(_) => GlowParams::VEC4_SLOTS,
         NodeKind::Godrays(_) => crate::graph::GodraysParams::VEC4_SLOTS,
         NodeKind::LensFlare(_) => crate::graph::LensFlareParams::VEC4_SLOTS,
+        NodeKind::LightLeak(_) => crate::graph::LightLeakParams::VEC4_SLOTS,
         NodeKind::EdgeExtend(_) => crate::graph::EdgeExtendParams::VEC4_SLOTS,
         NodeKind::Glint(_) => crate::graph::GlintParams::VEC4_SLOTS,
         NodeKind::EdgeDetect(_) => crate::graph::EdgeDetectParams::VEC4_SLOTS,
@@ -2211,6 +2212,7 @@ fn emit(
         NodeKind::Glow(g) => g.emit(&mut Emit::new(cx, node, tkey, pos, body, tmp, on_path)),
         NodeKind::Godrays(g) => g.emit(&mut Emit::new(cx, node, tkey, pos, body, tmp, on_path)),
         NodeKind::LensFlare(p) => p.emit(&mut Emit::new(cx, node, tkey, pos, body, tmp, on_path)),
+        NodeKind::LightLeak(p) => p.emit(&mut Emit::new(cx, node, tkey, pos, body, tmp, on_path)),
         NodeKind::EdgeExtend(g) => g.emit(&mut Emit::new(cx, node, tkey, pos, body, tmp, on_path)),
         NodeKind::Glint(g) => g.emit(&mut Emit::new(cx, node, tkey, pos, body, tmp, on_path)),
         NodeKind::Convolve(p) => p.emit(&mut Emit::new(cx, node, tkey, pos, body, tmp, on_path)),
@@ -4613,6 +4615,10 @@ pub fn pack_params(graph: &Graph, layout: &ParamLayout, out_size: [f32; 2]) -> V
                 let fmt = graph.formats.get(id).map(|(w, h)| [*w as f32, *h as f32]).unwrap_or(out_size);
                 p.pack_fmt(&mut v[base..base + crate::graph::LensFlareParams::VEC4_SLOTS * 4], fmt)
             }
+            NodeKind::LightLeak(p) => {
+                let fmt = graph.formats.get(id).map(|(w, h)| [*w as f32, *h as f32]).unwrap_or(out_size);
+                p.pack_fmt(&mut v[base..base + crate::graph::LightLeakParams::VEC4_SLOTS * 4], fmt)
+            }
             NodeKind::Particles(p) => {
                 p.pack(&mut v[base..base + crate::graph::ParticlesParams::VEC4_SLOTS * 4])
             }
@@ -5850,6 +5856,7 @@ mod node_pack_tests {
             NodeKind::Splat(Default::default()),
             NodeKind::Splat(crate::graph::SplatParams { depth_of: Some(1), ..Default::default() }),
             NodeKind::LensFlare(Default::default()),
+            NodeKind::LightLeak(Default::default()),
             NodeKind::Contrast(Default::default()),
             NodeKind::LensFlare(crate::graph::LensFlareParams { occlude: true, ..Default::default() }),
             NodeKind::GlintKernel(Default::default()),

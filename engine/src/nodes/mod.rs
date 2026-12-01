@@ -57,6 +57,7 @@ pub mod diffusionblur;
 pub mod glow;
 pub mod godrays;
 pub mod lensflare;
+pub mod lightleak;
 pub mod edgeextend;
 pub mod gradient;
 pub mod gridwarp;

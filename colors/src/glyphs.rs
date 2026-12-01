@@ -90,6 +90,7 @@ pub enum Icon {
     Glow,
     Godrays,
     LensFlare,
+    LightLeak,
     EdgeExtend,
     Glint,
     EdgeDetect,
@@ -234,6 +235,7 @@ pub const NODES: &[Node] = &[
     n(Icon::Glow, "Glow", Slot::node_glow),
     n(Icon::Godrays, "Godrays", Slot::node_godrays),
     n(Icon::LensFlare, "Lens Flare", Slot::node_lens_flare),
+    n(Icon::LightLeak, "Light Leak", Slot::node_light_leak),
     n(Icon::Glint, "Glint", Slot::node_glint),
     n(Icon::EdgeDetect, "EdgeDetect", Slot::node_edge_detect),
     n(Icon::Median, "Median", Slot::node_median),
@@ -583,6 +585,7 @@ fn body(painter: &Painter, icon: Icon, sp: Pos2, r: f32, scale: f32, fill: Color
         Icon::Glow => glow(painter, sp, r, fill, stroke),
         Icon::Godrays => godrays(painter, sp, r, fill, stroke),
         Icon::LensFlare => lensflare(painter, sp, r, fill, stroke),
+        Icon::LightLeak => lightleak(painter, sp, r, fill, stroke),
         Icon::Glint => glint(painter, sp, r, fill, stroke),
         Icon::EdgeDetect => edgedetect(painter, sp, r, fill, stroke),
         Icon::Median => median(painter, sp, r, fill, stroke),
@@ -1193,6 +1196,17 @@ fn lensflare(painter: &Painter, c: Pos2, r: f32, fill: Color32, stroke: Stroke) 
     painter.line_segment([Pos2::new(sun.x - r * 0.75, sun.y), Pos2::new(sun.x + r * 0.95, sun.y)], stroke);
     painter.circle_stroke(Pos2::new(c.x + r * 0.2, c.y + r * 0.2), r * 0.16, stroke);
     painter.circle_stroke(Pos2::new(c.x + r * 0.6, c.y + r * 0.6), r * 0.28, stroke);
+}
+
+/// `app/src/nodes/lightleak.rs` `glyph`.
+fn lightleak(painter: &Painter, c: Pos2, r: f32, fill: Color32, stroke: Stroke) {
+    let s = egui::vec2(r * 1.7, r * 1.25);
+    painter.rect(egui::Rect::from_center_size(c, s), 1.0, fill, stroke, egui::StrokeKind::Middle);
+    let src = Pos2::new(c.x + s.x * 0.5, c.y - s.y * 0.15);
+    for k in [-0.45f32, 0.0, 0.45] {
+        let d = egui::vec2(-(k.cos()), k.sin());
+        painter.line_segment([src, src + d * r * 1.05], stroke);
+    }
 }
 
 /// `app/src/nodes/godrays.rs` `glyph`.
