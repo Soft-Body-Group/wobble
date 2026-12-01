@@ -128,7 +128,8 @@ pub fn adjust_wheels_ui(
             label: "Gain".into(),
             default: 1.0,
             lo: -4.0,
-            hi: 8.0,
+            // A scene-linear push can want far more than a look does.
+            hi: 1000.0,
             chroma_range: 0.35,
             master_speed: 0.004,
             arc_span: 2.0,

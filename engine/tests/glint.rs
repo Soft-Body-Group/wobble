@@ -237,3 +237,22 @@ fn spread_fringes_the_tips_and_shift_warms_the_tail() {
     let (r, b) = px(&cool, 50);
     assert!(b > 1.5 * r, "cool tail: {r} {b}");
 }
+
+#[test]
+fn odd_length_shortens_every_other_ray() {
+    let Some(ctx) = ctx() else { return };
+    let mut comp = Compositor::new(ctx.device.clone(), ctx.queue.clone(), 1);
+    upload(&ctx, &mut comp, &plate(16.0));
+    comp.ensure_output(W, H);
+    // Four rays: 0 right, 1 up (odd), 2 left, 3 down (odd).
+    let o = render(&ctx, &mut comp, &graph(GlintParams { odd_length: 0.5, ..only() }));
+    let eq = render(&ctx, &mut comp, &graph(only()));
+    // 60 px out: past an odd ray's 40, still on an even ray's 80.
+    assert!(at(&o, 60, 0) > 0.0, "the even ray reaches: {}", at(&o, 60, 0));
+    assert!(at(&o, 0, -60) < at(&o, 60, 0) * 0.02, "the odd ray stops: {}", at(&o, 0, -60));
+    assert!((at(&o, 60, 0) - at(&eq, 60, 0)).abs() < 1e-3, "even rays unchanged");
+    // Zero length is a dead ray, not a blow-up.
+    let z = render(&ctx, &mut comp, &graph(GlintParams { odd_length: 0.0, ..only() }));
+    assert!(z.iter().all(|p| p.iter().all(|v| v.is_finite())));
+    assert!(at(&z, 0, -30) < 1e-3, "{}", at(&z, 0, -30));
+}

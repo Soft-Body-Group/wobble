@@ -181,6 +181,18 @@ pub const TILE_GAP: f32 = 8.0;
 pub const CELLS_PER_TILE: usize = 2;
 pub const TILE: f32 = CELL * CELLS_PER_TILE as f32 + TILE_GAP * (CELLS_PER_TILE - 1) as f32;
 
+/// How much wider than its tiles a panel opens in the docked strip. A
+/// one-tile panel is 264pt, which leaves a slider barely 90pt of track once
+/// the label, value box and key dot are in; two tiles is only a little
+/// tight; three is plenty.
+pub fn default_widen(tiles: usize) -> f32 {
+    match tiles {
+        0 | 1 => 1.5,
+        2 => 1.2,
+        _ => 1.0,
+    }
+}
+
 /// Where a control landed AND the clip it was drawn under, by id, for the
 /// UI suites to aim at — the `rgbslider::last_geom` pattern, one small write
 /// a frame. The rect says where to press; the clip says whether a hand
@@ -951,7 +963,7 @@ fn range_id(node: u64, label: &str) -> egui::Id {
     egui::Id::new(("slider-range", node, label.to_owned()))
 }
 
-fn slider_range(ui: &egui::Ui, node: u64, label: &str, lo: f32, hi: f32) -> (f32, f32) {
+pub(crate) fn slider_range(ui: &egui::Ui, node: u64, label: &str, lo: f32, hi: f32) -> (f32, f32) {
     ui.data(|d| d.get_temp(range_id(node, label))).unwrap_or((lo, hi))
 }
 

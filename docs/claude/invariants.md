@@ -527,7 +527,10 @@
   gaps) but never type, drag fields or knobs. On top of it, a per-axis
   STRETCH (`prop_stretch`, the strip's w/h fields, ctrl+MMB drag) resizes
   only the tile BOX — widgets keep their scale, so x lengthens tracks and y
-  shows rows a tile cut off. Size a panel's contents from the space it is
+  shows rows a tile cut off. In the docked strip a panel with no width of its own
+  opens `widgets::default_widen` wider than its tiles (one tile x1.5, two
+  x1.2; capped at the pane when stacked); the patch canvas never widens.
+  Size a panel's contents from the space it is
   given, never from `TILE * zoom`.
 - **Panel tabs are declared, not drawn by the arm.** `widgets::panel_tabs`
   returns a node's `PanelTab`s (id + label); `properties_ui` draws the strip

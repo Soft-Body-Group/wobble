@@ -264,6 +264,8 @@ pub enum Channel {
     /// Glint's dispersion and hue drift.
     GlintSpread,
     GlintShift,
+    /// Glint's odd rays' length, relative to the rest.
+    GlintOddLength,
     /// Glint Kernel: the star a Convolve stamps.
     GlintKernelRays,
     GlintKernelLength,

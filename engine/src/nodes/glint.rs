@@ -54,6 +54,9 @@ pub struct GlintParams {
     pub rays: f32,
     /// Ray length in output pixels. Costs nothing to raise.
     pub length: f32,
+    /// Every other ray's length relative to `length`: 1 = all equal, 0.5 is
+    /// the classic long / short star.
+    pub odd_length: f32,
     /// Rotation of the whole star, degrees, counter-clockwise.
     pub rotation: f32,
     /// How quickly a ray fades along its length: 0 holds full strength to
@@ -91,6 +94,7 @@ impl Default for GlintParams {
             knee: 0.5,
             rays: 4.0,
             length: 150.0,
+            odd_length: 1.0,
             rotation: 0.0,
             falloff: 0.5,
             intensity: 1.0,
@@ -384,7 +388,10 @@ impl StageDef for GlintParams {
         let n = self.ray_count();
         let enabled = r < n;
         // The ray in half-res texels, proxy-scaled like every pixel length.
-        let len = (self.length * cx.proxy_scale).max(0.0) / (1u32 << SHIFT) as f32;
+        // Every other ray its own length; the stride follows it, so a longer
+        // ray costs nothing more.
+        let of = if r % 2 == 1 { self.odd_length.max(0.0) } else { 1.0 };
+        let len = (self.length * of * cx.proxy_scale).max(0.0) / (1u32 << SHIFT) as f32;
         let base = len / REACH;
         let sub = (base.ceil() as u32).clamp(1, MAX_SUB);
         let stride = base * 4f32.powi(k as i32);
@@ -495,5 +502,19 @@ mod tests {
         let short = GlintParams { length: 60.0, ..Default::default() };
         assert!(long.uniforms(1, &cx())[4] > 1.0);
         assert_eq!(short.uniforms(1, &cx())[4], 1.0);
+    }
+
+    #[test]
+    fn odd_length_scales_only_the_odd_rays() {
+        let p = GlintParams { odd_length: 0.5, ..Default::default() };
+        let q = GlintParams::default();
+        let w = Wired(&[true, false]);
+        assert_eq!(p.program((512, 256), w), q.program((512, 256), w));
+        for r in 0..4 {
+            // uniforms: dir xy, stride, ...
+            let (a, b) = (p.uniforms(1 + r * STEPS, &cx()), q.uniforms(1 + r * STEPS, &cx()));
+            let want = if r % 2 == 1 { 0.5 } else { 1.0 };
+            assert!((a[2] / b[2] - want).abs() < 1e-5, "ray {r}");
+        }
     }
 }

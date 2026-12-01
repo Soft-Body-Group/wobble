@@ -22820,6 +22820,13 @@ impl Gfx {
             patchbay::zoom_about(self.patch.pan, view.min, at, before, self.prop.zoom);
     }
 
+    /// The width a panel takes in the docked strip when it has none of its
+    /// own: the shared stretch, opened out for the narrow panels.
+    fn prop_default_sx(&self, node: u64) -> f32 {
+        let tiles = self.patch_span_of(node)[0] as usize / widgets::CELLS_PER_TILE;
+        (self.prop.stretch.x * widgets::default_widen(tiles)).min(widgets::STRETCH_MAX)
+    }
+
     /// A panel's footprint in grid CELLS (`widgets::CELLS_PER_TILE` per
     /// declared tile) — fixed by its kind.
     fn patch_span_of(&self, node: u64) -> [u8; 2] {
@@ -22948,7 +22955,8 @@ impl Gfx {
         // A selected panel (title clicked) takes the width for itself.
         let sel = self.prop.selected.filter(|n| self.prop.order.contains(n));
         if let Some(n) = sel {
-            let mut pct = self.prop.width.get(&n).copied().unwrap_or(self.prop.stretch.x) * 100.0;
+            let sx = self.prop_default_sx(n);
+            let mut pct = self.prop.width.get(&n).copied().unwrap_or(sx) * 100.0;
             let r = ui
                 .add(
                     egui::DragValue::new(&mut pct)
@@ -23584,8 +23592,22 @@ impl Gfx {
                 let span = self.patch_span_of(node);
                 // The docked strip honours a panel's own width; the patch bay
                 // is a grid of whole cells and keeps the shared one.
-                let sx = if patch { stretch.x } else {
-                    self.prop.width.get(&node).copied().unwrap_or(stretch.x)
+                let sx = if patch {
+                    stretch.x
+                } else if let Some(w) = self.prop.width.get(&node) {
+                    *w
+                } else {
+                    // Stacked, the default never pushes a panel past the
+                    // pane (it would scroll sideways for nothing), but a
+                    // panel that does not fit at 1 keeps its tiles.
+                    let mut sx = self.prop_default_sx(node);
+                    if vertical {
+                        let n = span[0] as f32;
+                        let fit = (view_rect.width() - 16.0 - (n - 1.0) * gap)
+                            / (n * widgets::CELL * zoom);
+                        sx = sx.min(fit.max(stretch.x));
+                    }
+                    sx
                 };
                 let cell_w = widgets::CELL * zoom * sx;
                 let pw = span[0] as f32 * cell_w + (span[0] as f32 - 1.0) * gap;

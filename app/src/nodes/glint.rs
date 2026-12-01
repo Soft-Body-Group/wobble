@@ -24,6 +24,7 @@ pub const CHANNELS: &[Channel] = &[
     Channel::GlintErode,
     Channel::GlintSpread,
     Channel::GlintShift,
+    Channel::GlintOddLength,
 ];
 
 /// A row of rgb lanes needs track to aim along.
@@ -47,6 +48,7 @@ pub fn get(p: &GlintParams, ch: Channel) -> Option<f32> {
         GlintErode => p.erode,
         GlintSpread => p.spread,
         GlintShift => p.shift,
+        GlintOddLength => p.odd_length,
         _ => return None,
     })
 }
@@ -67,6 +69,7 @@ pub fn set(p: &mut GlintParams, ch: Channel, v: f32) {
         GlintErode => p.erode = v,
         GlintSpread => p.spread = v,
         GlintShift => p.shift = v,
+        GlintOddLength => p.odd_length = v,
         _ => {}
     }
 }
@@ -87,6 +90,7 @@ pub fn label(ch: Channel) -> Option<&'static str> {
         GlintErode => "glint isolate size",
         GlintSpread => "glint spread",
         GlintShift => "glint hue shift",
+        GlintOddLength => "glint odd length",
         _ => return None,
     })
 }
@@ -107,6 +111,7 @@ pub fn panel(
         widgets::slider(ui, rcx, "knee", &mut p.knee, 0.0, 2.0, &[GlintKnee]),
         widgets::slider(ui, rcx, "rays", &mut p.rays, 0.0, MAX_RAYS as f32, &[GlintRays]),
         widgets::slider(ui, rcx, "length", &mut p.length, 0.0, 1000.0, &[GlintLength]),
+        widgets::slider(ui, rcx, "odd length", &mut p.odd_length, 0.0, 2.0, &[GlintOddLength]),
         widgets::slider(ui, rcx, "rotation", &mut p.rotation, -180.0, 180.0, &[GlintRotation]),
         widgets::slider(ui, rcx, "falloff", &mut p.falloff, 0.0, 1.0, &[GlintFalloff]),
         widgets::slider(ui, rcx, "intensity", &mut p.intensity, 0.0, 4.0, &[GlintIntensity]),

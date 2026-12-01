@@ -244,6 +244,14 @@ impl Gfx {
             .iter()
             .enumerate()
             {
+                // Gain's rail follows the panel's: a range raised there
+                // (shift-hover) is the HUD's too.
+                let (lo, hi) = if ri == 2 {
+                    widgets::slider_range(ui, node, "gain", *lo, *hi)
+                } else {
+                    (*lo, *hi)
+                };
+                let (lo, hi) = (&lo, &hi);
                 let spec = match mode {
                     rgbslider::RgbMode::Scale => rgbslider::RgbSpec::scale(*lo, *hi, hud_luma),
                     rgbslider::RgbMode::Offset => {

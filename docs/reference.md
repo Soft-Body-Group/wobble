@@ -102,8 +102,9 @@ mask input crossfades like Blur's.
 Star streaks off the highlights. `threshold`/`knee` key what shines (the
 same soft knee as Glow, each full-res pixel keyed before it is averaged, so a
 lone hot pixel is not lost); `rays` (0 to 8) are spread evenly round the
-circle and turned by `rotation`; `length` is in pixels; `falloff` shapes the
-tail, 0 full strength to the tip, 1 a short spark; `intensity`, `tint` and
+circle and turned by `rotation`; `length` is in pixels; `odd length` scales every
+other ray's (1 all equal, 0.5 long/short, above 1 the odd ones win); `falloff`
+shapes the tail, 0 full strength to the tip, 1 a short spark; `intensity`, `tint` and
 `combine` work as on Glow. Each ray runs at half resolution as four 4-tap
 passes at strides s, 4s, 16s, 64s, which together visit 256 positions along
 the ray with the exact exponential tail — so `length` costs no extra taps.

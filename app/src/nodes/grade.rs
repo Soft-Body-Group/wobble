@@ -273,11 +273,13 @@ pub(crate) fn panel(
             ) {
                 // A wheel pulled out: the same triple
                 // and range the sliders view offers.
+                let name = ["lift", "gamma", "gain", "offset"][ri];
                 let (lo, hi) = [(0.0, 1.0), (0.0, 1.0), (0.0, 5.0), (0.0, 5.0)][ri];
+                let (lo, hi) = widgets::slider_range(ui, node, name, lo, hi);
                 hud_drag_out = Some(widgets::HudSlider {
                     node,
                     chans: anim::grade_triple(zone16, ri).to_vec(),
-                    label: ["lift", "gamma", "gain", "offset"][ri].into(),
+                    label: name.into(),
                     lo,
                     hi,
                     rgb: true,

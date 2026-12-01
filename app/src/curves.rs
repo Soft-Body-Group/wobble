@@ -580,7 +580,7 @@ pub(crate) fn ch_label(ch: Channel) -> std::borrow::Cow<'static, str> {
         EdgeExtendDistance | EdgeExtendInset | EdgeExtendSoftness => unreachable!(),
         GlintThreshold | GlintKnee | GlintRays | GlintLength | GlintRotation | GlintFalloff
         | GlintIntensity | GlintTintR | GlintTintG | GlintTintB | GlintErode
-        | GlintSpread | GlintShift => unreachable!(),
+        | GlintSpread | GlintShift | GlintOddLength => unreachable!(),
         GlintKernelRays | GlintKernelLength | GlintKernelThickness | GlintKernelFalloff
         | GlintKernelRotation | GlintKernelAlternate | GlintKernelCore | GlintKernelCoreSize
         | GlintKernelChroma | GlintKernelIntensity | GlintKernelTintR | GlintKernelTintG
