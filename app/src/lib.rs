@@ -16808,9 +16808,9 @@ impl Gfx {
             }
             let hidden = self.prefs.hud_hide.unwrap_or(false);
             if ui
-                .selectable_label(hidden, egui::RichText::new("hud off").small())
+                .selectable_label(!hidden, egui::RichText::new("hud").small())
                 .on_hover_text(format!(
-                    "hide ALL viewer HUD (manipulators + sliders) · {}",
+                    "show the viewer HUD (manipulators + sliders) · {}",
                     keymap::label(ui.ctx(), keymap::Act::HudOff)
                 ))
                 .clicked()
@@ -17443,6 +17443,14 @@ impl Gfx {
             );
             ink.set_tint(None);
 
+            // A selected roto shape still being drawn takes its clicks even
+            // with the hud off or on pin: they are the only way to draw it.
+            let mut spline_nodes = selected.clone();
+            for id in &self.selected {
+                if !spline_nodes.contains(id) && self.roto_drawing(ui.ctx(), *id) {
+                    spline_nodes.push(*id);
+                }
+            }
             self.gizmo_spline(
                 ui,
                 cmd,
@@ -17454,7 +17462,7 @@ impl Gfx {
                 &out_to_pts,
                 &pts_to_out,
                 rect,
-                &selected,
+                &spline_nodes,
                 &patch_driven,
                 &nav,
                 &mut ink,
@@ -20025,6 +20033,14 @@ impl Gfx {
             );
             ui.small(egui::RichText::new(format!("{n} frames")).weak());
         });
+    }
+
+    /// Is this a roto whose picked shape is still being drawn (no points
+    /// yet, or not closed)?
+    fn roto_drawing(&self, ctx: &egui::Context, node: u64) -> bool {
+        let Some(NodeKind::Spline(sp)) = self.egraph.node(node).map(|n| &n.kind) else { return false };
+        let one = sp.single(innards::selected(ctx, node, sp.shape_count()));
+        one.points.is_empty() || one.open
     }
 
     /// The kind as rendered: animation AND patch cables applied, computed

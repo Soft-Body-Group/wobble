@@ -744,6 +744,14 @@ impl Gfx {
                     sp.points.insert(at, engine::graph::SplinePoint::new(norm(p), feather));
                     struct_edit = Some(SplineEdit::Inserted(at));
                     self.spline.pen = Some((node, shape_sel, at, p));
+                    // In pin mode a shape being drawn pins its node, as the
+                    // 2dini tools do, so closing it leaves it editable.
+                    if drawing
+                        && !self.prefs.hud_follow.unwrap_or(true)
+                        && !self.gizmo_pinned.contains(&node)
+                    {
+                        self.gizmo_pinned.push(node);
+                    }
                     if group_ui {
                         self.spline.sel.clear();
                     }

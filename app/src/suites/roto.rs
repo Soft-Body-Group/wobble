@@ -130,6 +130,10 @@ impl Gfx {
                         innards::selected(&ctx, sid, n) + 1
                     ));
                 }
+                // From here to the close the hud is off AND on pin:
+                // drawing has to work regardless.
+                self.prefs.hud_hide = Some(true);
+                self.prefs.hud_follow = Some(false);
                 next = 4;
             }
             // Three S-clicks in the viewer draw shape 2.
@@ -212,6 +216,12 @@ impl Gfx {
                             m.points.len()
                         ));
                     }
+                    if !self.gizmo_pinned.contains(&sid) {
+                        fail("drawn in pin mode, the roto was not pinned".into());
+                    }
+                    self.prefs.hud_hide = Some(false);
+                    self.prefs.hud_follow = Some(true);
+                    self.gizmo_pinned.clear();
                     next = 8;
                 }
             }
