@@ -11,11 +11,12 @@
 //! **The latlong convention is Blender's** (Environment Texture,
 //! equirectangular), so an HDRI lined up in Blender lines up here with
 //! the camera a Blender sync or a USD export hands over. In Blender's
-//! Z-up space `u = (π − atan2(y, −x)) / 2π`, `v = ½ + asin(z) / π` (v
-//! up); through the importer's −90° about X (our `z = −y_b`) that is
-//! `u = (π − atan2(−z, −x)) / 2π`. The picture's centre is therefore −X,
-//! which is why the manual view starts turned 90° about Y — looking down
-//! −X, at the middle of the latlong.
+//! Z-up space `u = ½ − atan2(y, x) / 2π`, `v = ½ + asin(z) / π` (v up),
+//! measured off a Cycles 5.2 render; through the importer's −90° about X
+//! (our `z = −y_b`) that is `u = ½ + atan2(z, x) / 2π`. The picture's
+//! centre is therefore +X and its right is the viewer's right, which is why
+//! the manual view starts turned −90° about Y — looking down +X, at the
+//! middle of the latlong.
 //!
 //! **It fuses.** The latlong's subtree is re-evaluated at the looked-up
 //! position (`Emit::input_at`, the UV Warp pattern): no pass, no texture,
@@ -79,7 +80,7 @@ impl Default for EnvParams {
         Self {
             size: (1920, 1080),
             inherit: false,
-            rotate: [0.0, 90.0, 0.0],
+            rotate: [0.0, -90.0, 0.0],
             focal: 35.0,
             aperture: 36.0,
             spin: 0.0,
@@ -156,7 +157,7 @@ impl EnvParams {
 /// picture — Blender's equirectangular mapping (see the module docs).
 pub fn latlong_px(d: [f32; 3], src: [f32; 2]) -> [f32; 2] {
     use std::f32::consts::PI;
-    let u = (PI - (-d[2]).atan2(-d[0])) / (2.0 * PI);
+    let u = 0.5 + d[2].atan2(d[0]) / (2.0 * PI);
     let v = 0.5 - d[1].clamp(-1.0, 1.0).asin() / PI;
     [(u - u.floor()) * src[0], v * src[1]]
 }
@@ -206,9 +207,9 @@ impl NodeDef for EnvParams {
         let ray = crate::skyview::wgsl(fns);
         let (d, q, v) = (e.fresh(), e.fresh(), e.fresh());
         e.line(format_args!("let {d} = {ray}({pos}, {slot}u);"));
-        // Blender's equirectangular: u = (pi - atan2(-z, -x)) / 2pi, v down.
+        // Blender's equirectangular: u = 1/2 + atan2(z, x) / 2pi, v down.
         e.line(format_args!(
-            "let {q} = vec2f(fract((3.14159265 - atan2(-{d}.z, -{d}.x)) * 0.15915494), \
+            "let {q} = vec2f(fract(0.5 + atan2({d}.z, {d}.x) * 0.15915494), \
              0.5 - asin(clamp({d}.y, -1.0, 1.0)) * 0.31830989) * P.v[{slot}u + 3u].xy;"
         ));
         let s = e.input_at(IMAGE_INPUT, &q);
@@ -242,13 +243,13 @@ mod tests {
         assert!(!p.set("nope", 1.0));
     }
 
-    /// Blender's mapping: the centre is −X, a quarter in is −Z (Blender's
-    /// +Y), up is the top row.
+    /// Blender's mapping, as Cycles renders it: the centre is +X, a quarter
+    /// in is −Z (Blender's +Y), up is the top row.
     #[test]
     fn the_latlong_is_blenders() {
         let s = [400.0, 200.0];
         let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-3 && (a[1] - b[1]).abs() < 1e-3;
-        assert!(near(latlong_px([-1.0, 0.0, 0.0], s), [200.0, 100.0]));
+        assert!(near(latlong_px([1.0, 0.0, 0.0], s), [200.0, 100.0]));
         assert!(near(latlong_px([0.0, 0.0, -1.0], s), [100.0, 100.0]));
         assert!(near(latlong_px([0.0, 0.0, 1.0], s), [300.0, 100.0]));
         assert!(latlong_px([0.0, 1.0, 0.0], s)[1].abs() < 1e-3);
@@ -260,6 +261,33 @@ mod tests {
     fn the_default_view_looks_at_the_centre() {
         let q = EnvParams::default().lookup([960.0, 540.0], [1920.0, 1080.0], [4096.0, 2048.0]);
         assert!((q[0] - 2048.0).abs() < 0.5 && (q[1] - 1024.0).abs() < 0.5, "{q:?}");
+    }
+
+    /// Pixels of a Cycles 5.2 render (60x40, 50 mm on 36) of a latlong
+    /// holding its own u: what a camera looking down each of Blender's axes
+    /// saw at the left and the right of the frame.
+    #[test]
+    fn a_camera_sees_what_cycles_rendered() {
+        for (ry, left, right) in [
+            (-90.0, 0.4528, 0.5431), // Blender's +X
+            (90.0, 0.9510, 0.0441),  // -X
+            (0.0, 0.2034, 0.2932),   // +Y, our -Z
+            (180.0, 0.7025, 0.7935), // -Y
+        ] {
+            let p = EnvParams { rotate: [0.0, ry, 0.0], focal: 50.0, ..Default::default() };
+            for (x, want) in [(5.5, left), (54.5, right)] {
+                let u = p.lookup([x, 20.0], [60.0, 40.0], [1.0, 1.0])[0];
+                assert!((u - want).abs() < 0.006, "{ry} at {x}: {u}, Cycles {want}");
+            }
+        }
+    }
+
+    /// Not mirrored: the right of the view is further right in the picture.
+    #[test]
+    fn the_view_is_not_mirrored() {
+        let (fmt, src) = ([1920.0, 1080.0], [4096.0, 2048.0]);
+        let p = EnvParams::default();
+        assert!(p.lookup([1500.0, 540.0], fmt, src)[0] > p.lookup([960.0, 540.0], fmt, src)[0] + 100.0);
     }
 
     /// Spin slides the lookup along the latlong; a full turn is no turn.

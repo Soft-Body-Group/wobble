@@ -14,10 +14,10 @@
 //!   a disc at `center` with `radius` in canvas pixels — the Plasma node's
 //!   convention, so a corona and its star line up when both say the same
 //!   numbers. Lit or self-lit, limb-darkened, antialiased edge, premultiplied.
-//! - `Latlong`: the SAME surface unwrapped as an equirect, in Blender's
-//!   convention (see `nodes::env`). Being a projection of a 3D field rather
+//! - `Latlong`: the SAME surface unwrapped as an equirect map, as seen
+//!   from outside ([`latlong_px`]). Being a projection of a 3D field rather
 //!   than a picture wrapped onto one, it is seamless at the edges and
-//!   undistorted on the sphere — feed it to an Env, or a card.
+//!   undistorted on the sphere — feed it to a Sphere, or a card.
 //!
 //! **Rotation turns the planet, not the camera**: `rotate` (Euler degrees,
 //! Camera3D's convention) is the pose, and `spin` adds degrees a frame
@@ -339,9 +339,19 @@ impl PlanetParams {
     }
 }
 
+/// The pixel (y down) of a `fmt` planet MAP that shows the direction `d`.
+/// A map is a surface seen from OUTSIDE, so it runs the other way round
+/// from an environment (`env::latlong_px`), as any globe's does: centre
+/// = -X, and the picture's right is the right of whoever faces it.
+pub fn latlong_px(d: [f32; 3], fmt: [f32; 2]) -> [f32; 2] {
+    use std::f32::consts::PI;
+    let u = 0.5 + d[2].atan2(-d[0]) / (2.0 * PI);
+    let v = 0.5 - d[1].clamp(-1.0, 1.0).asin() / PI;
+    [(u - u.floor()) * fmt[0], v * fmt[1]]
+}
+
 /// The planet-space direction pixel `p` of a `fmt` latlong shows, given
-/// the view-to-planet matrix — the inverse of `env::latlong_px`
-/// (Blender's equirect: centre = -X, v down).
+/// the view-to-planet matrix — the inverse of [`latlong_px`].
 fn latlong_dir(to_planet: [[f32; 3]; 3], p: [f32; 2], fmt: [f32; 2]) -> [f32; 3] {
     use std::f32::consts::PI;
     let u = p[0] / fmt[0];
@@ -396,7 +406,7 @@ fn planet_px(pos: vec2f, slot: u32) -> vec4f {
     let r1 = P.v[slot + 2u];
     let r2 = P.v[slot + 3u];
     if (h.w > 0.5) {
-        // Latlong: Blender's equirect, inverted (centre = -X, v down).
+        // Latlong: latlong_px, inverted (centre = -X, v down).
         let u = pos.x / r1.w;
         let v = pos.y / r2.w;
         let th = 3.14159265 - 6.28318531 * u;
@@ -509,15 +519,15 @@ mod tests {
         assert!(!near(p.pose()[0], PlanetParams { time: 0.0, ..p.clone() }.pose()[0]));
     }
 
-    /// The latlong is `env::latlong_px` inverted: a direction found from a
+    /// The latlong is [`latlong_px`] inverted: a direction found from a
     /// pixel goes back to that pixel.
     #[test]
-    fn the_latlong_round_trips_through_envs_mapping() {
+    fn the_latlong_round_trips_through_its_mapping() {
         let id = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         let fmt = [400.0, 200.0];
         for p in [[200.0, 100.0], [37.0, 20.0], [390.0, 150.0], [123.0, 177.0]] {
             let d = latlong_dir(id, p, fmt);
-            let q = crate::nodes::env::latlong_px(d, fmt);
+            let q = latlong_px(d, fmt);
             assert!((q[0] - p[0]).abs() < 1e-2 && (q[1] - p[1]).abs() < 1e-2, "{p:?} -> {q:?}");
         }
     }

@@ -143,7 +143,7 @@ impl Default for RelightParams {
             from_plate: 1.0,
             exposure: 0.0,
             spin: 0.0,
-            rotate: [0.0, 90.0, 0.0],
+            rotate: [0.0, -90.0, 0.0],
             focal: 35.0,
             aperture: 36.0,
             radius: 0.0,
@@ -202,7 +202,7 @@ impl RelightParams {
 
     /// The latlong u offset `spin` applies (a turn about the vertical).
     fn spin_u(&self) -> f32 {
-        -self.spin / 360.0
+        self.spin / 360.0
     }
 
     /// Fresnel-Schlick with the roughness term (CPU mirror of the shader).
@@ -226,21 +226,21 @@ impl RelightParams {
 }
 
 /// Blender's equirectangular mapping, both ways (`nodes::env`): u from
-/// the picture's left, v from its top; the middle is -X.
+/// the picture's left, v from its top; the middle is +X.
 macro_rules! latlong_wgsl {
     () => {
         r#"
 const PI: f32 = 3.14159265358979;
 fn ll_uv(d: vec3f) -> vec2f {
-    let u = (PI - atan2(-d.z, -d.x)) / (2.0 * PI);
+    let u = 0.5 + atan2(d.z, d.x) / (2.0 * PI);
     let v = 0.5 - asin(clamp(d.y, -1.0, 1.0)) / PI;
     return vec2f(fract(u), v);
 }
 fn ll_dir(uv: vec2f) -> vec3f {
-    let phi = PI - uv.x * 2.0 * PI;
+    let phi = (uv.x - 0.5) * 2.0 * PI;
     let lat = (0.5 - uv.y) * PI;
     let c = cos(lat);
-    return vec3f(-c * cos(phi), sin(lat), -c * sin(phi));
+    return vec3f(c * cos(phi), sin(lat), c * sin(phi));
 }
 "#
     };

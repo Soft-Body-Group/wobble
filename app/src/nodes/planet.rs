@@ -152,8 +152,8 @@ pub fn panel(
             ));
             take(widgets::slider(ui, rcx, "spin °/f", &mut p.spin, -10.0, 10.0, &[chan("spin")]));
             if p.mode == PlanetMode::Latlong {
-                ui.weak("the surface as an equirect (Blender's): seamless,");
-                ui.weak("for an Env or a card; use a 2:1 format");
+                ui.weak("the surface as a latlong map: seamless,");
+                ui.weak("for a Sphere or a card; use a 2:1 format");
             } else {
                 ui.weak("centre and radius match a Plasma corona's");
             }

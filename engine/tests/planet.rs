@@ -1,6 +1,6 @@
 //! Planet on real pixels: the disc is where it says and nothing outside
 //! it, the latlong is the SAME surface the disc shows (pixel for pixel,
-//! through `env::latlong_px`), it has no seam, and a pole looks like an
+//! through `planet::latlong_px`), it has no seam, and a pole looks like an
 //! equator — the pinching this node exists to avoid. Writes
 //! `target/planet-*.png` to look at. Self-skips without a GPU (CI).
 
@@ -154,7 +154,7 @@ fn the_disc_is_where_it_says() {
 }
 
 /// The latlong IS the disc's surface: a disc pixel, through the CPU's
-/// `surface` and Env's latlong mapping, lands on a latlong pixel of the
+/// `surface` and Planet's latlong mapping, lands on a latlong pixel of the
 /// same colour.
 #[test]
 fn the_latlong_is_the_surface_the_disc_shows() {
@@ -175,7 +175,7 @@ fn the_latlong_is_the_surface_the_disc_shows() {
         // carries onto `s`.
         let m = flat.pose();
         let d = [0, 1, 2].map(|r| m[r][0] * s[0] + m[r][1] * s[1] + m[r][2] * s[2]);
-        let q = engine::nodes::env::latlong_px(d, [W as f32, H as f32]);
+        let q = engine::nodes::planet::latlong_px(d, [W as f32, H as f32]);
         let c = at(&ll, (q[0] as u32).min(W - 1), (q[1] as u32).min(H - 1));
         worst = worst.max(diff(c, at(&disc, x, y)));
         n += 1;

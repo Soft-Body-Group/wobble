@@ -5,7 +5,8 @@
 //! noise: the equirect on input 0 — a planet map, a Noise or a Planet drawn
 //! as a latlong, anything.
 //!
-//! **The mapping is Env's** (`env::latlong_px`, u to the right, v down),
+//! **The mapping is a planet map's** (`planet::latlong_px`, seen from
+//! outside: an Env reads the same picture from inside, the other way round),
 //! turned so that with no rotation the middle of the picture faces the
 //! viewer, its right is the sphere's right and its top row is the north
 //! pole. Seen from outside, nothing is mirrored.
@@ -306,7 +307,7 @@ mod tests {
     }
 
     /// Planet's pose, with Planet's latlong wrapped back on: the same point
-    /// of the surface, a quarter turn apart (Env's mapping centres on -X).
+    /// of the surface, a quarter turn apart (Planet's map centres on -X).
     #[test]
     fn the_pose_is_planets() {
         let planet = crate::graph::PlanetParams {
@@ -319,8 +320,8 @@ mod tests {
         let src = [4000.0, 2000.0];
         for px in [[960.0, 540.0], [800.5, 600.5], [1100.5, 400.5]] {
             let q = planet.surface(px, [1920.0, 1080.0]).unwrap();
-            // The ball in Env's axes: the middle is -X, the right +Z.
-            let want = crate::nodes::env::latlong_px([-q[2], q[1], q[0]], src);
+            // The ball in Planet's axes: the middle is -X, the right +Z.
+            let want = crate::nodes::planet::latlong_px([-q[2], q[1], q[0]], src);
             let got = s.lookup(px, src).unwrap();
             assert!((0..2).all(|i| (want[i] - got[i]).abs() < 1.0), "{want:?} {got:?}");
         }

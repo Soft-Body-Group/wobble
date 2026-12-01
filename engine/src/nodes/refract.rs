@@ -143,7 +143,7 @@ impl Default for RefractParams {
             dispersion: 0.0,
             roughness: 0.0,
             samples: 16,
-            rotate: [0.0, 90.0, 0.0],
+            rotate: [0.0, -90.0, 0.0],
             focal: 35.0,
             aperture: 36.0,
             spin: 0.0,
@@ -457,7 +457,7 @@ impl NodeDef for RefractParams {
             ));
             // Blender's equirectangular, as Env reads it.
             e.line(format_args!(
-                "let {q} = vec2f(fract((3.14159265 - atan2(-{tr}.z, -{tr}.x)) * 0.15915494), \
+                "let {q} = vec2f(fract(0.5 + atan2({tr}.z, {tr}.x) * 0.15915494), \
                  0.5 - asin(clamp({tr}.y, -1.0, 1.0)) * 0.31830989) * P.v[{s}u + 3u].xy;"
             ));
         } else {

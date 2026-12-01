@@ -9,7 +9,7 @@
 //! it back (a Sphere, an Env) squeezes it.
 //!
 //! **The space.** x right, y DOWN (the flat field's), z at whoever faces
-//! the picture's centre; the same mapping as `nodes::env`'s and the Sphere
+//! the picture's centre; the same mapping as a Planet's map and the Sphere
 //! node's, in the field's own axes. The radius makes the equator as long as
 //! the flat picture is wide ([`radius`]), so a graph keeps its feature size
 //! when the projection is switched.

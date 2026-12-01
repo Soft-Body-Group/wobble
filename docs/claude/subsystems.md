@@ -969,7 +969,8 @@ story. What must stay true:
 - **Sphere is Planet's disc with a picture on it**: same centre / radius /
   pose / spin / limb / light, the latlong on input 0 read through
   `Emit::input_at` inside ONE loop (`samples` a side). Fused, all uniforms.
-  Mapping is Env's, turned so the middle of the picture faces the viewer.
+  Mapping is Planet's map (seen from OUTSIDE; Env's is from inside, so it
+  runs the other way round), the middle of the picture facing the viewer.
 - **A Noise's `projection: Latlong` evaluates the graph in 3D**, never a flat
   picture bent round: `field::compile_in` emits every function over `vec3f`.
   The sub-graph's slots start after `NoiseParams::header_slots()`, not `+ 1`.
@@ -2078,8 +2079,8 @@ rule 8), licence-clean on its own. What must stay true:
   the FULL-resolution environment for the mirror end. ~70M taps a frame
   for the reduction, whatever the plate's size.
 - **Conventions are the Env node's**: Blender's equirectangular mapping
-  (`ll_uv` / `ll_dir`, middle = -X), the camera `rotate` (default
-  `[0, 90, 0]`, looking at the latlong's middle) and focal/aperture turn
+  (`ll_uv` / `ll_dir`, middle = +X), the camera `rotate` (default
+  `[0, -90, 0]`, looking at the latlong's middle) and focal/aperture turn
   camera-space normals and pixel rays into the latlong's space. Normals
   are camera space, x right, y up, z to camera, with 0..1 / flip toggles.
 - **The maths** (`RelightParams::shade` / `fresnel` are the CPU mirrors):
