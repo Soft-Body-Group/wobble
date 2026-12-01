@@ -63,6 +63,23 @@ pub struct FieldGraph {
     pub layout: BTreeMap<NodeId, [f32; 2]>,
     /// Highest id ever handed out, so a re-opened graph does not reuse one.
     pub next_id: NodeId,
+    /// Bypassed nodes: one that transforms or combines hands its input 0
+    /// on, a generator is 0 (see [`FieldNode::bypass`]). Structural.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "std::collections::BTreeSet::is_empty"))]
+    pub disabled: std::collections::BTreeSet<NodeId>,
+    /// Nodes whose controls stay on the owning Noise's panel outside the
+    /// graph. The compiler ignores it, like `layout`.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "std::collections::BTreeSet::is_empty"))]
+    pub keep_open: std::collections::BTreeSet<NodeId>,
+}
+
+/// What a bypassed field node evaluates to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bypass {
+    /// Whatever input 0 is (its literal when unwired).
+    Input,
+    Zero,
+    One,
 }
 
 impl FieldGraph {
@@ -112,6 +129,36 @@ impl FieldGraph {
     }
     pub fn input_of(&self, node: NodeId, port: usize) -> Option<NodeId> {
         self.edges.get(&(node, port)).copied().filter(|s| self.nodes.contains_key(s))
+    }
+    /// The Output nodes, in the order they are the owner's outputs: by id,
+    /// so moving one on the canvas rewires nothing and output 0 is the first
+    /// one made.
+    pub fn outputs(&self) -> Vec<NodeId> {
+        self.nodes.iter().filter(|(_, n)| matches!(n, FieldNode::Output)).map(|(id, _)| *id).collect()
+    }
+    /// How many outputs the owning Noise has: at least one.
+    pub fn output_count(&self) -> usize {
+        self.nodes.values().filter(|n| matches!(n, FieldNode::Output)).count().max(1)
+    }
+    /// This graph evaluating to `id` alone, every other Output removed.
+    pub fn only_output(&self, id: NodeId) -> FieldGraph {
+        let mut g = self.clone();
+        g.nodes.retain(|k, n| *k == id || !matches!(n, FieldNode::Output));
+        let FieldGraph { nodes, edges, .. } = &mut g;
+        edges.retain(|(d, _), s| nodes.contains_key(d) && nodes.contains_key(s));
+        g.out = Some(id);
+        g
+    }
+    /// An inner node's channel by its owner-side name
+    /// (`geo::inner_channel`, the 2dini's convention).
+    pub fn inner_value(&self, name: &str) -> Option<f32> {
+        let (n, i) = crate::geo::parse_inner(name)?;
+        self.nodes.get(&n)?.literal(i)
+    }
+    /// Set it; false when the name is not an inner channel or the node is gone.
+    pub fn set_inner(&mut self, name: &str, v: f32) -> bool {
+        let Some((n, i)) = crate::geo::parse_inner(name) else { return false };
+        self.nodes.get_mut(&n).is_some_and(|k| k.set_literal(i, v))
     }
     /// The node the graph evaluates to.
     pub fn output(&self) -> Option<NodeId> {
@@ -691,6 +738,12 @@ impl FieldNode {
         }
     }
 
+    /// What socket `i` reads with nothing wired: its literal, or silence
+    /// where it is the field being transformed.
+    pub fn unwired(&self, i: usize) -> f32 {
+        if i == 0 && self.has_source() { 0.0 } else { self.literal(i).unwrap_or(0.0) }
+    }
+
     /// vec4s this node needs in the shared uniform block.
     pub fn slots(&self) -> usize {
         match self {
@@ -719,6 +772,29 @@ impl FieldNode {
                 | FieldNode::Remap { .. }
                 | FieldNode::Output
         )
+    }
+
+    /// What the node is while disabled. A generator's input 0 is one of its
+    /// NUMBERS (an fBm's scale), not a picture to hand on, so it goes silent.
+    pub fn bypass(&self) -> Bypass {
+        match self {
+            FieldNode::Remap { .. }
+            | FieldNode::Warp { .. }
+            | FieldNode::Seed { .. }
+            | FieldNode::Gradient { .. }
+            | FieldNode::Output
+            | FieldNode::Math { .. }
+            | FieldNode::Mix { .. } => Bypass::Input,
+            // No matte reads 1, the same as an unwired one.
+            FieldNode::MaskIn => Bypass::One,
+            FieldNode::Coord { .. }
+            | FieldNode::Const { .. }
+            | FieldNode::Input { .. }
+            | FieldNode::Fbm { .. }
+            | FieldNode::Voronoi { .. }
+            | FieldNode::Spline { .. }
+            | FieldNode::Shape { .. } => Bypass::Zero,
+        }
     }
 
     /// The node's own numbers, written into `v` at `base` (float index).
@@ -911,6 +987,9 @@ pub fn topo_tag(g: &FieldGraph) -> u64 {
         mix(*src);
     }
     mix(g.out.unwrap_or(u64::MAX));
+    for id in &g.disabled {
+        mix(0xD15A_B1ED ^ *id);
+    }
     h
 }
 
@@ -1147,6 +1226,17 @@ fn emit(
     let mut body = String::new();
     let vec = if sphere.is_some() { "vec3f" } else { "vec2f" };
     writeln!(body, "fn {name}(p: {vec}, sd: f32, m: f32) -> f32 {{").unwrap();
+    if g.disabled.contains(&node) {
+        let v = match f.bypass() {
+            Bypass::Input => arg(0, "p"),
+            Bypass::Zero => "0.0".into(),
+            Bypass::One => "1.0".into(),
+        };
+        writeln!(body, "    return {v};\n}}").unwrap();
+        fns.push((name.clone(), body));
+        done.insert(node, name.clone());
+        return Some(name);
+    }
     // What is DRAWN on the picture (a Coord, a Shape, a Roto) stays on the
     // picture: the flat point this sphere point unwraps to.
     let flat = match (sphere, f) {
@@ -1483,6 +1573,42 @@ mod tests {
         assert_eq!(total, 5);
     }
 
+    /// A disabled node is bypassed, on the CPU and in the code: a Remap hands
+    /// its input on, a Mix its first, a generator goes silent.
+    #[test]
+    fn a_disabled_node_is_bypassed() {
+        let remap = FieldNode::Remap { in_lo: 0.0, in_hi: 1.0, out_lo: 10.0, out_hi: 20.0, clamp: true };
+        let mut g = g_with(
+            vec![
+                (1, FieldNode::Const { value: 0.5, name: String::new() }),
+                (2, remap),
+                (3, FieldNode::Mix { a: 7.0, b: 9.0, t: 1.0 }),
+                (4, FieldNode::Output),
+            ],
+            vec![((2, 0), 1), ((3, 1), 2), ((4, 0), 2)],
+        );
+        let both = |g: &FieldGraph| {
+            let flat = eval_cpu(g, [0.3, 0.2], 0.0, 0.0, 1.0);
+            let ball = sphere::eval_cpu(g, [0.1, 0.2, 0.3], 1.0, 0.0, 0.0, 1.0);
+            assert_eq!(flat, ball);
+            flat
+        };
+        assert_eq!(both(&g), 15.0);
+        let on = topo_tag(&g);
+        g.disabled.insert(2);
+        assert_eq!(both(&g), 0.5, "the Remap hands its field on");
+        assert_ne!(on, topo_tag(&g), "a bypass is compiled in");
+        let mut fns = Vec::new();
+        compile(9, &g, 0, "0.0", &mut fns).unwrap();
+        let body = &fns.iter().find(|(n, _)| n == "nz9_2").unwrap().1;
+        assert!(body.contains("return nz9_1(p, sd, m);"), "{body}");
+        g.disabled.insert(1);
+        assert_eq!(both(&g), 0.0, "a generator goes silent");
+        g.edges.insert((4, 0), 3);
+        g.disabled.insert(3);
+        assert_eq!(both(&g), 7.0, "an unwired Mix hands on its own a");
+    }
+
     #[test]
     fn rewiring_changes_the_tag_but_turning_a_knob_does_not() {
         let a = g_with(
@@ -1689,6 +1815,16 @@ fn eval_node(
         return 0.0;
     }
     let Some(f) = g.nodes.get(&node) else { return 0.0 };
+    if g.disabled.contains(&node) {
+        return match f.bypass() {
+            Bypass::Input => g
+                .input_of(node, 0)
+                .map(|src| eval_node(g, src, p, sd, phase, mask, depth + 1))
+                .unwrap_or_else(|| f.unwired(0)),
+            Bypass::Zero => 0.0,
+            Bypass::One => 1.0,
+        };
+    }
     eval_one(f, p, sd, phase, mask, &mut |i, q, s| {
         g.input_of(node, i).map(|src| eval_node(g, src, q, s, phase, mask, depth + 1))
     })

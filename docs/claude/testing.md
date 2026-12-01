@@ -33,7 +33,7 @@ What each covers, so you know what to re-run:
 | `colourkey` | colour keyer end to end: sample gesture -> readback -> Oklab fit -> matte, plus the transient preview |
 | `zoom` | properties zoom: geometry scales, type does not, cursor anchor holds; then per-panel width: a click on a panel's name selects it, dragging its right edge widens THAT panel by exactly the drag (the next keeps its width), a double-click on the edge hands back the shared width |
 | `mblur` | the MotionBlur node: a gain keyed as a triangle UPSTREAM of it averages to exactly 3/4 of its peak across a whole-frame shutter, and the same gain moved DOWNSTREAM of it stays sharp (waits for the new topology to be live before probing) |
-| `noise` | the noise authoring loop: dive into a Noise node, build a field graph, step out, render what was authored |
+| `noise` | the noise authoring loop: dive into a Noise node, build a field graph, step out, render what was authored; then bypass a node, keep one's controls, add a second Output, render and bake both |
 | `geo` | the 2dini authoring loop: dive into a 2dini node, build a noise-driven scatter + instance drawing with an exposed Slider, step out, render it, and drive the Slider through its channel |
 | `sdf` | the SDF authoring loop: an SDF node over the plate opens onto Spline -> Fill -> Output with the Spline picked, three S-clicks in the viewer draw a triangle that renders filled white over the plate, `1` over the Spline shows its distance map (violet inside), and out of the dive the comp renders the drawing; pixel reads wait on the wall clock for the picture to LEAVE the previous reading and hold for 400 ms |
 | `curveedit` | curve editor gestures: shift-click adds, marquee selects, the selection drags as one group, alt-click removes |

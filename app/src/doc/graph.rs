@@ -124,6 +124,10 @@ pub struct ENode {
     /// `hud_color`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hud_input: Option<u32>,
+    /// A node inside a Noise: its controls stay on the Noise's own panel
+    /// outside the dive (saved as `FieldGraph::keep_open`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_open: bool,
 }
 
 // ---- Expression patching ------------------------------------------------
@@ -460,6 +464,7 @@ impl ENode {
             tension: 1.0,
             hud_color: None,
             hud_input: None,
+            keep_open: false,
         }
     }
 }
@@ -670,6 +675,54 @@ impl EditorGraph {
     /// Which output of its source an edge takes. 0 unless recorded.
     pub fn out_of(&self, dst: u64, input: usize) -> u32 {
         self.edge_out.get(&(dst, input)).copied().unwrap_or(0)
+    }
+
+    /// A Noise's graph was replaced: its wires (and what the viewer shows)
+    /// follow the Output NODE they left, not its number. A wire whose Output
+    /// is gone is dropped, except off output 0, which every Noise has.
+    pub fn follow_noise_outputs(
+        &mut self,
+        node: u64,
+        old: &engine::field::FieldGraph,
+        new: &engine::field::FieldGraph,
+    ) {
+        let (a, b) = (old.outputs(), new.outputs());
+        if a == b {
+            return;
+        }
+        let to = |o: u32| -> Option<u32> {
+            let at = a.get(o as usize).and_then(|id| b.iter().position(|x| x == id));
+            at.map(|i| i as u32).or((o == 0).then_some(0))
+        };
+        let wires: Vec<(u64, usize)> = self
+            .edges
+            .iter()
+            .filter(|(_, _, s)| self.resolve_dot(*s) == Some(node))
+            .map(|(d, i, _)| (*d, *i))
+            .collect();
+        for (d, i) in wires {
+            match to(self.out_of(d, i)) {
+                Some(0) => {
+                    self.edge_out.remove(&(d, i));
+                }
+                Some(o) => {
+                    self.edge_out.insert((d, i), o);
+                }
+                None => self.disconnect_input(d, i),
+            }
+        }
+        if self.view == Some(node) {
+            self.view_out = to(self.view_out).unwrap_or(0);
+        }
+        if self.view_b == Some(node) {
+            self.view_b_out = to(self.view_b_out).unwrap_or(0);
+        }
+        if self.view_c == Some(node) {
+            self.view_c_out = to(self.view_c_out).unwrap_or(0);
+        }
+        if self.view_d == Some(node) {
+            self.view_d_out = to(self.view_d_out).unwrap_or(0);
+        }
     }
 
     pub fn disconnect_input(&mut self, dst: u64, input: usize) {
@@ -1600,6 +1653,8 @@ impl EditorGraph {
         engine::blender::expand(&mut g);
         // A Layer stack's per-layer outputs are one-layer stacks; same trick.
         engine::layerouts::expand(&mut g);
+        // A Noise's outputs are one Noise per Output inside it; same trick.
+        engine::noiseouts::expand(&mut g);
         // An Extract is N Masks sharing an image; same trick.
         engine::extract::expand(&mut g);
         // A roto container is its shapes and ops as plain Splines and

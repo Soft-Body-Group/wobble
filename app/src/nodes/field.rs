@@ -12,6 +12,9 @@ pub(crate) fn panel(
     wired: [bool; 16],
     spline_sel_node: Option<u64>,
     spline_sel: &std::collections::BTreeSet<usize>,
+    // Drawn on the OWNING Noise's panel: this node's id inside it, and its
+    // channels are the owner's inner ones.
+    inner: Option<u64>,
 ) -> Option<widgets::HudSlider> {
     let mut hud_drag_out: Option<widgets::HudSlider> = None;
     // The points picked in the viewer, for the tension row.
@@ -38,6 +41,10 @@ pub(crate) fn panel(
     // to another FIELD is different again: that wire
     // overrides the literal per pixel, so the row is
     // greyed and says so rather than sitting there live.
+    let chan = |i: usize| match inner {
+        Some(id) => anim::Channel::Custom(anim::intern(&engine::geo::inner_channel(id, i))),
+        None => anim::Channel::Field(i as u16),
+    };
     let mut row = |ui: &mut egui::Ui,
                    rcx: &mut widgets::RowCtx,
                    label: &str,
@@ -70,7 +77,7 @@ pub(crate) fn panel(
                     v,
                     lo,
                     hi,
-                    &[anim::Channel::Field(i as u16)],
+                    &[chan(i)],
                 ) {
                     hud_drag_out = Some(h);
                 }
@@ -129,7 +136,7 @@ pub(crate) fn panel(
                 value,
                 -4.0,
                 4.0,
-                &[anim::Channel::Field(0)],
+                &[chan(0)],
             ) {
                 hud_drag_out = Some(h);
             }
@@ -278,8 +285,8 @@ pub(crate) fn panel(
         }
         FieldNode::Output => {
             ui.weak(
-                "what this graph evaluates to — the Noise \
-                 node renders whatever reaches here",
+                "what this graph evaluates to. Each Output node \
+                 here is an output on the Noise node",
             );
         }
         FieldNode::Gradient { axis, step } => {

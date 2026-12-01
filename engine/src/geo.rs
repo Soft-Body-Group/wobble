@@ -3834,7 +3834,7 @@ mod tests {
         np.graph.nodes.insert(1, FieldNode::Coord { kind: crate::field::CoordKind::X, scale: 1.0 });
         assert_eq!(field_cx_for(&np).phase, 0.0, "a still field has no phase");
         np.graph.nodes.insert(2, FieldNode::default());
-        assert!((field_cx_for(&np).phase - 1.4).abs() < 1e-5, "a moving field carries time * speed * the unit");
+        assert!((field_cx_for(&np).phase - 0.014).abs() < 1e-6, "a moving field carries time * speed * the unit");
         np.speed_unit = 1.0;
         assert_eq!(field_cx_for(&np).phase, 14.0, "a legacy node keeps its old rate");
         np.scale = 0.0;

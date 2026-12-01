@@ -90,10 +90,10 @@ pub(crate) fn panel(
     ) {
         hud_drag_out = Some(hd);
     }
-    ui.weak(if n.speed_unit == 1.0 {
-        "cycles per frame (a setup from before the 0.1x rate) — every generator scales this by its own"
+    ui.weak(if n.speed_unit == engine::graph::SPEED_UNIT {
+        "cycles per 1000 frames — every generator scales this by its own".to_string()
     } else {
-        "tenths of a cycle per frame — every generator scales this by its own"
+        format!("{} cycles per frame each (an older setup's rate)", n.speed_unit)
     });
     ui.horizontal(|ui| {
         ui.checkbox(&mut n.single, "single channel").on_hover_text(
@@ -178,6 +178,29 @@ pub(crate) fn panel(
             "data inputs: {} — cable them in link mode (E)",
             inputs.join(", ")
         ));
+    }
+    // The inner nodes whose controls were kept open, at their own channels.
+    let kept: Vec<u64> = n.graph.keep_open.iter().copied().filter(|id| n.graph.nodes.contains_key(id)).collect();
+    for id in kept {
+        let mut wired = [false; 16];
+        for (i, w) in wired.iter_mut().enumerate() {
+            *w = n.graph.input_of(id, i).is_some();
+        }
+        let Some(f) = n.graph.nodes.get_mut(&id) else { continue };
+        let mut close = false;
+        ui.push_id(("noise-kept", node, id), |ui| {
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(f.name()).strong());
+                close = ui.small_button("close").on_hover_text("take these controls off this panel").clicked();
+            });
+            if let Some(h) = super::field::panel(ui, rcx, f, id, wired, None, &Default::default(), Some(id)) {
+                hud_drag_out = Some(h);
+            }
+        });
+        if close {
+            n.graph.keep_open.remove(&id);
+        }
     }
     ui.weak(if n.graph.nodes.is_empty() {
         "empty — open it to build the field"

@@ -120,7 +120,74 @@ impl Gfx {
                     println!("NOISE TEST FAIL: the authored field is flat ({a:.4})");
                     std::process::exit(1);
                 }
+                // Back in: bypass the Remap, keep the fBm's controls, add a
+                // second Output on the Coord. What was pinned out here has
+                // to be pinned again on the way out.
+                self.prop.order = vec![nid];
+                if let Err(e) = self.dive_into(nid) {
+                    println!("NOISE TEST FAIL: could not reopen the node: {e}");
+                    std::process::exit(1);
+                }
+                use engine::field::FieldNode;
+                let find = |g: &EditorGraph, want: fn(&FieldNode) -> bool| {
+                    g.nodes.iter().find_map(|(id, n)| match &n.kind {
+                        NodeKind::Field(f) if want(f) => Some(*id),
+                        _ => None,
+                    })
+                };
+                let remap = find(&self.egraph, |f| matches!(f, FieldNode::Remap { .. })).unwrap();
+                let fbm = find(&self.egraph, |f| matches!(f, FieldNode::Fbm { .. })).unwrap();
+                let coord = find(&self.egraph, |f| matches!(f, FieldNode::Coord { .. })).unwrap();
+                self.egraph.node_mut(remap).unwrap().disabled = true;
+                self.egraph.node_mut(fbm).unwrap().keep_open = true;
+                let key = anim::Channel::Field(5);
+                let curve = {
+                    let mut c = anim::AnimCurve::default();
+                    c.set_key(0, 0.5);
+                    c
+                };
+                self.egraph.node_mut(fbm).unwrap().anim.insert(key, curve);
+                let o2 = self.egraph.add(NodeKind::Field(FieldNode::Output), egui::pos2(160.0, 240.0));
+                self.egraph.edges.push((o2, 0, coord));
+                if let Err(e) = self.dive_out() {
+                    println!("NOISE TEST FAIL: could not close the node again: {e}");
+                    std::process::exit(1);
+                }
+                let e = self.egraph.node(nid).unwrap();
+                let NodeKind::Noise(n) = &e.kind else { unreachable!() };
+                let inner = anim::Channel::Custom(anim::intern(&engine::geo::inner_channel(fbm, 5)));
+                if !n.graph.disabled.contains(&remap)
+                    || !n.graph.keep_open.contains(&fbm)
+                    || n.graph.outputs().last() != Some(&o2)
+                    || e.kind.output_count() != 2
+                    || !e.anim.contains_key(&inner)
+                    || self.prop.order != vec![nid]
+                {
+                    println!(
+                        "NOISE TEST FAIL: stepping out lost something: disabled {:?}, kept {:?}, outputs {:?}, \
+                         inner curve {}, pinned {:?}",
+                        n.graph.disabled,
+                        n.graph.keep_open,
+                        n.graph.outputs(),
+                        e.anim.contains_key(&inner),
+                        self.prop.order
+                    );
+                    std::process::exit(1);
+                }
+                // The second output is the ramp, not the noise.
                 self.egraph.view = Some(nid);
+                self.egraph.view_out = 1;
+                let g = self.egraph.to_engine_graph_at(Some(0));
+                let shown = g.view.and_then(|v| g.nodes.get(&v)).cloned();
+                let at = |x: f32| match &shown {
+                    Some(NodeKind::Noise(n)) => engine::field::eval_cpu(&n.graph, [x, 0.5], 0.0, 0.0, 1.0),
+                    _ => f32::NAN,
+                };
+                if !((at(0.25) - 0.25).abs() < 1e-4 && (at(0.75) - 0.75).abs() < 1e-4) {
+                    println!("NOISE TEST FAIL: the second output reads {} {}", at(0.25), at(0.75));
+                    std::process::exit(1);
+                }
+                self.egraph.view_out = 0;
                 self.playback_dirty = true;
                 next = 4;
             }
@@ -130,9 +197,78 @@ impl Gfx {
                     println!("NOISE TEST FAIL: the rendered field reads {m:.4}");
                     std::process::exit(1);
                 }
+                // The other output on screen: a ramp across the width.
+                self.egraph.view = Some(nid);
+                self.egraph.view_out = 1;
+                self.playback_dirty = true;
+                next = 5;
+            }
+            5 if frames > 30 => {
+                let Some(m) = self.probe_output_mean() else { return };
+                // Its pipeline may still be compiling: wait for the picture
+                // rather than count frames that take no time.
+                if !(0.47..0.53).contains(&m) {
+                    if frames > 800 {
+                        println!("NOISE TEST FAIL: the second output renders {m:.4}, wanted a ramp's 0.5");
+                        std::process::exit(1);
+                    }
+                    self.test.noise = Some((stage, frames, nid));
+                    return;
+                }
+                // A Bake off each output: two pictures, so two keys, and the
+                // second one's frames are the ramp.
+                let bake = |source: usize| NodeKind::GraphBake {
+                    source,
+                    baked: false,
+                    start: None,
+                    mask: false,
+                    window: None,
+                    matte_half: false,
+                    single: false,
+                };
+                let slot = self.next_read_slot;
+                self.next_read_slot += 2;
+                let b0 = self.egraph.add(bake(slot), egui::pos2(320.0, 160.0));
+                let b1 = self.egraph.add(bake(slot + 1), egui::pos2(480.0, 160.0));
+                self.egraph.connect_out(b0, 0, nid, 0);
+                self.egraph.connect_out(b1, 0, nid, 1);
+                let (k0, k1) = (self.subtree_bake_key(b0), self.subtree_bake_key(b1));
+                if k0.is_none() || k0 == k1 {
+                    println!("NOISE TEST FAIL: bakes of two outputs share a key ({k0:?} {k1:?})");
+                    std::process::exit(1);
+                }
+                self.egraph.view = Some(b1);
+                self.egraph.view_out = 0;
+                self.playback_dirty = true;
+                // Nothing left over from an earlier run.
+                if let Some(k) = k1 {
+                    let _ = std::fs::remove_dir_all(self.graph_bake_dir(k));
+                }
+                self.start_graph_bake(b1);
+                if let Some(e) = self.load_errors.get(&b1) {
+                    println!("NOISE TEST FAIL: the bake did not start: {e}");
+                    std::process::exit(1);
+                }
+                next = 6;
+            }
+            6 if self.graph_bake.is_some() => frames = 0,
+            6 if frames > 30 => {
+                let Some(m) = self.probe_output_mean() else { return };
+                let up = self.egraph.nodes.iter().find(|(id, n)| {
+                    matches!(n.kind, NodeKind::GraphBake { .. }) && self.loaded.contains_key(id)
+                });
+                if up.is_none() || !(0.47..0.53).contains(&m) {
+                    if frames > 800 {
+                        println!("NOISE TEST FAIL: the second output's bake plays {m:.4} (loaded: {})", up.is_some());
+                        std::process::exit(1);
+                    }
+                    self.test.noise = Some((stage, frames, nid));
+                    return;
+                }
                 println!(
-                    "NOISE TEST PASS: dived in, authored a driven-scale chain into the \
-                     seeded Output, stepped out and rendered it (mean {m:.3})"
+                    "NOISE TEST PASS: dived in, authored a driven-scale chain into the seeded \
+                     Output, bypassed a node, kept one's controls, added a second Output, \
+                     stepped out, rendered both and baked the second (ramp mean {m:.3})"
                 );
                 std::process::exit(0);
             }

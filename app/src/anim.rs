@@ -2409,7 +2409,11 @@ pub fn get(kind: &NodeKind, ch: Channel) -> Option<f32> {
     }
     // Plugin params: the stored value, else the manifest default.
     if let (NodeKind::Noise(n), Custom(i)) = (kind, ch) {
-        return n.graph.exposed_value(&interned(i));
+        let name = interned(i);
+        if engine::geo::parse_inner(&name).is_some() {
+            return n.graph.inner_value(&name);
+        }
+        return n.graph.exposed_value(&name);
     }
     if let (NodeKind::Geo(g), Custom(i)) = (kind, ch) {
         let name = interned(i);
@@ -2688,7 +2692,12 @@ pub fn set(kind: &mut NodeKind, ch: Channel, v: f32) {
         return;
     }
     if let (NodeKind::Noise(n), Channel::Custom(i)) = (&mut *kind, ch) {
-        n.graph.set_exposed(&interned(i), v);
+        let name = interned(i);
+        if engine::geo::parse_inner(&name).is_some() {
+            n.graph.set_inner(&name, v);
+            return;
+        }
+        n.graph.set_exposed(&name, v);
         return;
     }
     if let (NodeKind::Geo(g), Channel::Custom(i)) = (&mut *kind, ch) {

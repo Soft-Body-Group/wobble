@@ -1069,10 +1069,10 @@ pub struct NoiseParams {
     #[cfg_attr(feature = "serde", serde(default = "default_seed_offset"))]
     pub seed_offset: f32,
     /// What `speed` is multiplied by on its way to the phase. New nodes run
-    /// at a tenth (`SPEED_UNIT`: speed 1 used to be far too quick to be
-    /// useful); a setup saved before the change has no field and reads 1,
-    /// so it keeps moving exactly as it did — its curves and cables on
-    /// `speed` included.
+    /// at a thousandth (`SPEED_UNIT`: speed 1 used to be far too quick to
+    /// be useful). The unit is saved with the node, so an older setup keeps
+    /// the rate it was made at (a tenth, or 1 with no field at all) — its
+    /// curves and cables on `speed` included.
     #[cfg_attr(feature = "serde", serde(default = "legacy_speed_unit"))]
     pub speed_unit: f32,
     /// ONE channel: the field in all four lanes (a Load's single channel
@@ -1104,7 +1104,7 @@ pub enum NoiseProjection {
 }
 
 /// What a new Noise node multiplies its speed by (see `speed_unit`).
-pub const SPEED_UNIT: f32 = 0.1;
+pub const SPEED_UNIT: f32 = 0.001;
 
 fn default_seed_offset() -> f32 {
     101.0
@@ -7132,6 +7132,8 @@ impl NodeKind {
             NodeKind::Breakout(p) => p.strings(),
             // One isolated image per matte (lowered to Masks, like the key).
             NodeKind::Extract(p) => p.pairs(),
+            // One per Output node inside (lowered by `noiseouts::expand`).
+            NodeKind::Noise(n) => n.graph.output_count(),
             // The picture, then its depth (lowered by `scene3d::expand`).
             NodeKind::Render3D(p) if p.lowered.is_none() => 2,
             // The same for a Splat (lowered by `nodes::splat::lower`).
@@ -9281,15 +9283,15 @@ mod generator_format_tests {
         assert!(!gr.inherit && gr.size == (64, 32));
         let n: NoiseParams = serde_json::from_str(r#"{"size":[64,32]}"#).unwrap();
         assert!(!n.inherit);
-        // A Noise saved before the 0.1x rate keeps moving as it did; a new
-        // one runs at a tenth, and that survives a round trip.
+        // A Noise saved before the unit keeps moving as it did; a new one
+        // runs at a thousandth, and that survives a round trip.
         assert_eq!(n.speed_unit, 1.0, "a legacy Noise keeps its rate");
         assert!(!n.single && !n.eight_bit);
         let fresh: NoiseParams =
             serde_json::from_value(serde_json::to_value(NoiseParams::default()).unwrap()).unwrap();
         assert_eq!(fresh.speed_unit, SPEED_UNIT);
         let p = NoiseParams { time: 10.0, speed: 2.0, ..Default::default() };
-        assert!((p.phase() - 2.0).abs() < 1e-6, "a new node runs at a tenth");
+        assert!((p.phase() - 0.02).abs() < 1e-6, "a new node runs at a thousandth");
         let b: BlankParams = serde_json::from_str(r#"{"size":[64,32]}"#).unwrap();
         assert!(!b.inherit && b.color == [0.0, 0.0, 0.0, 1.0]);
     }

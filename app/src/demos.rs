@@ -320,7 +320,7 @@ pub fn plant() -> EditorGraph {
             graph: wind_field,
             scale: 1.0,
             seed: 5.0,
-            speed: 0.02,
+            speed: 2.0,
             ..Default::default()
         }),
         egui::pos2(60.0, 120.0),

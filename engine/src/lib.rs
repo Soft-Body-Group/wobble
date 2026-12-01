@@ -30,6 +30,7 @@ pub mod cryptomatte;
 pub mod keyer;
 pub mod lumabands;
 pub mod layerouts;
+pub mod noiseouts;
 pub mod lut;
 pub mod textraster;
 pub mod textfx;

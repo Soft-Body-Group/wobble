@@ -982,6 +982,26 @@ story. What must stay true:
 - The CPU readers of a Noise's VALUE go through `NoiseParams::probe_value`.
   A 2dini reading the Noise as a field still reads it flat.
 
+## Noise: outputs, bypass, kept controls (`engine/src/noiseouts.rs`, `app/src/nodes/noise.rs`)
+
+- **Every Output node inside a Noise is an output on it**, in id order
+  (`FieldGraph::outputs`). `noiseouts::expand` lowers each consumed later
+  output to a Noise of its own holding only that Output, so nothing in the
+  shader or a 2dini's field port knows. Wires follow the Output NODE across
+  an edit (`EditorGraph::follow_noise_outputs`); a Noise inside a 2dini has one.
+- **A bake or Render wired to a later output** renders the lowered node at
+  the end of its wire, and its key includes which outputs the wires take
+  (nothing added when they are all 0, so older bakes keep their keys).
+- **`FieldGraph::disabled`** is topology: `FieldNode::bypass` says what a
+  bypassed node is, in the WGSL and BOTH CPU walks (flat and sphere). A
+  2dini's own field nodes do not have it.
+- **Inner curves ride on the owner** as `inner.<node>.<socket>`, the 2dini's
+  convention, in on the dive and out again. The controls kept open on the
+  Noise's panel (`keep_open`) key and patch those same channels.
+- The properties panels pinned before a Noise dive come back after it
+  (`Dive::props`): the body's ids are its own.
+- `SPEED_UNIT` (0.001) is saved per node, so changing it moves no old comp.
+
 ## Plasma node (`engine/src/nodes/plasma.rs`, `engine/src/plasmagpu.rs`, `app/src/nodes/plasma.rs`)
 
 GPU particles along magnetic loops and streamers: a corona. README has the

@@ -253,6 +253,13 @@ impl Walk<'_> {
             self.g.input_of(id, i).map(|src| self.node(src, q, s, depth + 1))
         };
         let arg = |i: usize, lit: f32| wired(i, p, sd).unwrap_or(lit);
+        if self.g.disabled.contains(&id) {
+            return match f.bypass() {
+                super::Bypass::Input => arg(0, f.unwired(0)),
+                super::Bypass::Zero => 0.0,
+                super::Bypass::One => 1.0,
+            };
+        }
         match *f {
             FieldNode::Fbm { mode, scale, offset, lacunarity, gain, seed, octaves, speed, uniform } => {
                 let su = arg(7, uniform);

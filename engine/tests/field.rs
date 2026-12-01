@@ -429,6 +429,8 @@ fn each_generator_scales_the_global_speed() {
                 graph: sub,
                 scale: 1.0,
                 speed: 1.0,
+                // Ten frames a cycle: the moments below are in those units.
+                speed_unit: 0.1,
                 time,
                 ..Default::default()
             }),

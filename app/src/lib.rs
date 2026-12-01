@@ -1511,6 +1511,9 @@ struct Dive {
     redo_stack: Vec<EditorGraph>,
     undo_last: EditorGraph,
     selected: Vec<u64>,
+    /// The properties panels that were open (a Noise dive only): the body's
+    /// ids are its own, so the outer list cannot be carried through.
+    props: Vec<u64>,
     zoom: f32,
     pan: egui::Vec2,
 }
@@ -1569,6 +1572,10 @@ fn field_to_editor(f: &engine::field::FieldGraph) -> EditorGraph {
             *id,
             editor::ENode::new(NodeKind::Field(node.clone()), egui::pos2(p[0], p[1])),
         );
+        if let Some(e) = g.nodes.get_mut(id) {
+            e.disabled = f.disabled.contains(id);
+            e.keep_open = f.keep_open.contains(id);
+        }
     }
     for ((dst, port), src) in &f.edges {
         g.edges.push((*dst, *port, *src));
@@ -1636,11 +1643,30 @@ mod noise_preset_row_tests {
 /// The other direction, on the way out: everything that is not a field node
 /// is dropped, because nothing else can be one.
 fn editor_to_field(g: &EditorGraph) -> engine::field::FieldGraph {
+    editor_to_field_at(g, None)
+}
+
+/// `editor_to_field` with each node's curves evaluated at `t`: the field as
+/// it is at that frame.
+fn editor_to_field_at(g: &EditorGraph, t: Option<u64>) -> engine::field::FieldGraph {
     let mut f = engine::field::FieldGraph::default();
     for (id, n) in &g.nodes {
         if let NodeKind::Field(k) = &n.kind {
-            f.nodes.insert(*id, k.clone());
+            let k = match t {
+                Some(t) if !n.anim.is_empty() => match n.kind_at(t) {
+                    NodeKind::Field(k) => k,
+                    _ => k.clone(),
+                },
+                _ => k.clone(),
+            };
+            f.nodes.insert(*id, k);
             f.layout.insert(*id, [n.pos.x, n.pos.y]);
+            if n.disabled {
+                f.disabled.insert(*id);
+            }
+            if n.keep_open {
+                f.keep_open.insert(*id);
+            }
         }
     }
     for (dst, port, src) in &g.edges {
@@ -1713,6 +1739,23 @@ fn editor_to_geo_at(g: &EditorGraph, t: Option<u64>) -> engine::geo::GeoGraph {
     f
 }
 
+/// A dive's field graph written back into the Noise it was opened from:
+/// the graph, its nodes' curves, and the wires off its outputs.
+fn field_into_noise(g: &mut EditorGraph, node: u64, body: &EditorGraph) {
+    let new = editor_to_field(body);
+    let Some(e) = g.node_mut(node) else { return };
+    let old = match &mut e.kind {
+        NodeKind::Noise(n) => std::mem::replace(&mut n.graph, new.clone()),
+        NodeKind::GeoNode(engine::geo::GeoNode::Noise { graph, .. }) => {
+            *graph = new;
+            return;
+        }
+        _ => return,
+    };
+    geo_curves_out(&mut e.anim, body);
+    g.follow_noise_outputs(node, &old, &new);
+}
+
 /// A 2dini's inner curves, moved off its owner's `anim` (where they live as
 /// `inner.<node>.<socket>`, `engine::geo::INNER_PREFIX`) onto the body's
 /// nodes as their own `Field` channels — stepping in.
@@ -1743,7 +1786,7 @@ fn geo_curves_out(
 ) {
     owner.retain(|c, _| !matches!(c, anim::Channel::Custom(i) if engine::geo::parse_inner(&anim::interned(*i)).is_some()));
     for (id, n) in &body.nodes {
-        if !matches!(n.kind, NodeKind::GeoNode(_)) {
+        if !matches!(n.kind, NodeKind::GeoNode(_) | NodeKind::Field(_)) {
             continue;
         }
         for (ch, curve) in &n.anim {
@@ -7045,7 +7088,10 @@ impl Gfx {
     /// `graph_bake_proxy_dir(key)`, and a full bake serves proxy too.
     fn subtree_bake_key(&self, node: u64) -> Option<u64> {
         let input = self.bake_input(node)?;
-        self.subtree_key_with(input, self.key_canvas()?, true)
+        let key = self.subtree_key_with(input, self.key_canvas()?, true)?;
+        // Two Bakes off two outputs of one node are two pictures.
+        let out = if input == node { 0 } else { self.egraph.out_of(node, 0) };
+        Some(if out == 0 { key } else { content_hash(&[&key.to_le_bytes(), &out.to_le_bytes()]) })
     }
 
     /// What a bake on `node` renders: input 0 for a Bake (or a Render), the
@@ -7103,6 +7149,16 @@ impl Gfx {
             }
         }
         ids.sort_unstable();
+        // Which outputs the wires inside take; nothing for a subtree with
+        // only first outputs, so its key is what it always was.
+        let mut outs: Vec<(u64, usize, u32)> = self
+            .egraph
+            .edge_out
+            .iter()
+            .filter(|((d, _), o)| **o != 0 && seen.contains(d))
+            .map(|((d, i), o)| (*d, *i, *o))
+            .collect();
+        outs.sort_unstable();
         #[allow(clippy::type_complexity)]
         let nodes: Vec<(
             u64,
@@ -7144,14 +7200,19 @@ impl Gfx {
             self.blender_versions(),
         ))
         .ok()?;
-        Some(content_hash(&[
+        let key = content_hash(&[
             &COMP_FORMAT_GENERATION.to_le_bytes(),
             &nodes_json,
             &loads_json,
             &extras,
             &w.to_le_bytes(),
             &h.to_le_bytes(),
-        ]))
+        ]);
+        Some(if outs.is_empty() {
+            key
+        } else {
+            content_hash(&[&key.to_le_bytes(), &serde_json::to_vec(&outs).ok()?])
+        })
     }
 
     /// Where a GraphBake node's frames live for a given subtree key.
@@ -7888,6 +7949,15 @@ impl Gfx {
                 }
             }
             eval_graph.view = Some(bake.input);
+            // Wired off a later OUTPUT of its input: that output is a node
+            // of its own by now, at the far end of the lowered wire.
+            let fed = (bake.input != bake.node)
+                .then(|| self.egraph.edges.iter().filter(|e| e.0 == bake.node && e.2 == bake.input).map(|e| e.1).min())
+                .flatten()
+                .filter(|i| self.egraph.out_of(bake.node, *i) != 0);
+            if let Some(src) = fed.and_then(|i| eval_graph.input_of(bake.node, i)) {
+                eval_graph.view = Some(src);
+            }
             // A Crop's own bake renders the crop, not the Bake it lowered to.
             if bake.input == bake.node && eval_graph.nodes.contains_key(&editor::crop_live_id(bake.node)) {
                 eval_graph.view = Some(editor::crop_live_id(bake.node));
@@ -9123,13 +9193,11 @@ impl Gfx {
                         e.anim = anim;
                     }
                 }
-                (DiveKind::Noise, Some(e)) => match &mut e.kind {
-                    NodeKind::Noise(n) => n.graph = editor_to_field(&body),
-                    NodeKind::GeoNode(engine::geo::GeoNode::Noise { graph, .. }) => {
-                        *graph = editor_to_field(&body)
+                (DiveKind::Noise, Some(_)) => {
+                    if let Some(id) = d.from {
+                        field_into_noise(&mut g, id, &body);
                     }
-                    _ => {}
-                },
+                }
                 (DiveKind::Tool, _) => {
                     let mut body = body;
                     body.params.clear();
@@ -21160,9 +21228,13 @@ impl Gfx {
                     n.anim = anim;
                 }
                 DiveKind::Noise => match g.node_mut(inst).map(|e| &mut e.kind) {
-                    Some(NodeKind::Noise(p)) => p.graph = editor_to_field(&cur),
+                    Some(NodeKind::Noise(p)) => {
+                        let new = editor_to_field_at(&cur, Some(t));
+                        let old = std::mem::replace(&mut p.graph, new.clone());
+                        g.follow_noise_outputs(inst, &old, &new);
+                    }
                     Some(NodeKind::GeoNode(engine::geo::GeoNode::Noise { graph, .. })) => {
-                        *graph = editor_to_field(&cur)
+                        *graph = editor_to_field_at(&cur, Some(t))
                     }
                     _ => return None,
                 },
@@ -21363,14 +21435,9 @@ impl Gfx {
             // (`FieldGraph::output` prefers it, which is right for the
             // render), so in this throwaway copy it steps aside — what the
             // Noise node renders is untouched.
-            let mut field = editor_to_field(&self.egraph);
-            if let Some(v) = self.egraph.active_view().filter(|v| {
-                field.nodes.get(v).is_some_and(|k| !matches!(k, engine::field::FieldNode::Output))
-            }) {
-                field.nodes.retain(|_, k| !matches!(k, engine::field::FieldNode::Output));
-                let live = field.nodes.clone();
-                field.edges.retain(|(d, _), s| live.contains_key(d) && live.contains_key(s));
-                field.out = Some(v);
+            let mut field = editor_to_field_at(&self.egraph, Some(t));
+            if let Some(v) = self.egraph.active_view().filter(|v| field.nodes.contains_key(v)) {
+                field = field.only_output(v);
             }
             return Some(noise_preview_graph(field, size, scale, seed, probe, speed, speed_unit, projection, t));
         }
@@ -21925,6 +21992,10 @@ impl Gfx {
         };
         if let Some(fg) = field_graph {
             let mut body = field_to_editor(fg);
+            // Its inner curves come in with it, as a 2dini's do.
+            if let Some(n) = self.egraph.node_mut(node).filter(|n| matches!(n.kind, NodeKind::Noise(_))) {
+                geo_curves_in(&mut n.anim, &mut body);
+            }
             // An empty field graph opens with its Output already there:
             // otherwise the first thing you build has nowhere to go, and
             // what the node evaluates to is a question rather than a fact.
@@ -21950,6 +22021,7 @@ impl Gfx {
                 redo_stack: std::mem::take(&mut self.redo_stack),
                 undo_last: parked_last,
                 selected: std::mem::take(&mut self.selected),
+                props: std::mem::take(&mut self.prop.order),
                 zoom: self.node_editor.zoom,
                 pan: self.node_editor.pan,
             });
@@ -21980,6 +22052,7 @@ impl Gfx {
                 redo_stack: std::mem::take(&mut self.redo_stack),
                 undo_last: parked_last,
                 selected: std::mem::take(&mut self.selected),
+                props: Vec::new(),
                 zoom: self.node_editor.zoom,
                 pan: self.node_editor.pan,
             });
@@ -22012,6 +22085,7 @@ impl Gfx {
                 redo_stack: std::mem::take(&mut self.redo_stack),
                 undo_last: parked_last,
                 selected: std::mem::take(&mut self.selected),
+                props: Vec::new(),
                 zoom: self.node_editor.zoom,
                 pan: self.node_editor.pan,
             });
@@ -22046,6 +22120,7 @@ impl Gfx {
                 redo_stack: std::mem::take(&mut self.redo_stack),
                 undo_last: parked_last,
                 selected: std::mem::take(&mut self.selected),
+                props: Vec::new(),
                 zoom: self.node_editor.zoom,
                 pan: self.node_editor.pan,
             });
@@ -22077,6 +22152,7 @@ impl Gfx {
                 redo_stack: std::mem::take(&mut self.redo_stack),
                 undo_last: parked_last,
                 selected: std::mem::take(&mut self.selected),
+                props: Vec::new(),
                 zoom: self.node_editor.zoom,
                 pan: self.node_editor.pan,
             });
@@ -22112,6 +22188,7 @@ impl Gfx {
                 redo_stack: std::mem::take(&mut self.redo_stack),
                 undo_last: parked_last,
                 selected: std::mem::take(&mut self.selected),
+                props: Vec::new(),
                 zoom: self.node_editor.zoom,
                 pan: self.node_editor.pan,
             });
@@ -22161,6 +22238,7 @@ impl Gfx {
             redo_stack: std::mem::take(&mut self.redo_stack),
             undo_last: parked_last,
             selected: std::mem::take(&mut self.selected),
+            props: Vec::new(),
             zoom: self.node_editor.zoom,
             pan: self.node_editor.pan,
         });
@@ -22304,16 +22382,11 @@ impl Gfx {
         if d.kind == DiveKind::Noise {
             let body = std::mem::replace(&mut self.egraph, d.graph);
             self.egraph.node_status_min = body.node_status_min;
-            let field = editor_to_field(&body);
             if let Some(node) = d.from {
-                match self.egraph.node_mut(node).map(|e| &mut e.kind) {
-                    Some(NodeKind::Noise(n)) => n.graph = field,
-                    Some(NodeKind::GeoNode(engine::geo::GeoNode::Noise { graph, .. })) => {
-                        *graph = field
-                    }
-                    _ => {}
-                }
+                field_into_noise(&mut self.egraph, node, &body);
             }
+            // The panels that were open out here, the Noise's own included.
+            self.prop.order = d.props;
             self.undo_stack = d.undo_stack;
             self.redo_stack = d.redo_stack;
             self.undo_last = d.undo_last;
@@ -24199,13 +24272,32 @@ impl Gfx {
                     _ => (Vec::new(), None),
                 };
                 let mut r3d_act: Option<nodes::scene3d::SourceAct> = None;
+                // A field Output's place among the Noise's outputs.
+                let field_out = match self.egraph.node(node).map(|n| &n.kind) {
+                    Some(NodeKind::Field(engine::field::FieldNode::Output)) => {
+                        let outs: Vec<u64> = self
+                            .egraph
+                            .nodes
+                            .iter()
+                            .filter(|(_, n)| matches!(n.kind, NodeKind::Field(engine::field::FieldNode::Output)))
+                            .map(|(id, _)| *id)
+                            .collect();
+                        outs.iter().position(|id| *id == node).map(|i| (i, outs.len())).filter(|o| o.1 > 1)
+                    }
+                    _ => None,
+                };
+                let in_comp_noise = self.dive.last().is_some_and(|d| {
+                    d.from
+                        .and_then(|id| d.graph.node(id))
+                        .is_some_and(|n| matches!(n.kind, NodeKind::Noise(_)))
+                });
                 let Some(n) = self.egraph.node_mut(node) else {
                     return;
                 };
                 let ekind = n.kind_at(cur_t);
                 let kind_before = n.kind.clone();
                 let editor::ENode {
-                    kind, blend_res, anim, ungang, grade_sliders, ui_label, asset, project_only, ..
+                    kind, blend_res, anim, ungang, grade_sliders, ui_label, asset, project_only, keep_open, ..
                 } = n;
                 let project_only = *project_only;
                 let mut rcx = widgets::RowCtx {
@@ -25141,8 +25233,17 @@ impl Gfx {
                                 wired,
                                 self.spline.sel_node,
                                 &self.spline.sel,
+                                None,
                             ) {
                             hud_drag_out = Some(h);
+                        }
+                        if let Some((i, n)) = field_out {
+                            ui.weak(format!("output {} of {n} on the Noise node", i + 1));
+                        }
+                        if in_comp_noise {
+                            ui.checkbox(keep_open, "keep open outside").on_hover_text(
+                                "these controls stay on the Noise node's own panel when you step out",
+                            );
                         }
                     }
                     NodeKind::MatteCombine(mc) => {
