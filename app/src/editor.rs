@@ -553,6 +553,23 @@ struct NodeSearch {
     /// reset to the top whenever the query changes, because the list is
     /// rebuilt from scratch on each keystroke.
     sel: usize,
+    /// How the pick is wired and placed (shift at the pick adds `branch`).
+    how: AddHow,
+}
+
+/// How [`add_wired_as`] wires and places a new node.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct AddHow {
+    /// A new branch off the selection: nothing already downstream moves.
+    pub branch: bool,
+    /// Stay at the given point instead of being placed from the wiring.
+    pub here: bool,
+}
+
+impl AddHow {
+    pub(crate) fn branch(branch: bool) -> Self {
+        Self { branch, here: false }
+    }
 }
 
 /// A catalog entry's builder, as quick create carries it.
@@ -1346,6 +1363,7 @@ fn playhead() -> u64 {
     PLAYHEAD.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+#[cfg(test)]
 pub(crate) fn add_wired(
     graph: &mut EditorGraph,
     kind: NodeKind,
@@ -1354,6 +1372,26 @@ pub(crate) fn add_wired(
     zoom: f32,
     patch_mode: bool,
 ) -> u64 {
+    add_wired_as(graph, kind, at, selection, zoom, patch_mode, AddHow::default())
+}
+
+/// `add_wired`, as `how` says: with `branch` (shift held at the pick) the
+/// node hangs off the selection and everything the selection already feeds
+/// is left alone.
+pub(crate) fn add_wired_as(
+    graph: &mut EditorGraph,
+    mut kind: NodeKind,
+    at: Pos2,
+    selection: &mut Vec<u64>,
+    zoom: f32,
+    patch_mode: bool,
+    how: AddHow,
+) -> u64 {
+    // A dot wears its source's pipe from the start, or a matte would be
+    // bridged into it and its consumers would not move across.
+    if let (NodeKind::Dot { .. }, Some(s)) = (&kind, selection.first().and_then(|s| graph.node(*s))) {
+        kind = NodeKind::dot(s.kind.output_kind_at(0));
+    }
     let id = graph.add(kind, at);
     // The size of the nodes around it; alone, a consistent size on screen.
     let size = new_node_size(graph, at, zoom, &[id]);
@@ -1412,11 +1450,17 @@ pub(crate) fn add_wired(
     // chain to insert into, and with a bridge between, the new node is not
     // what the selection feeds.
     if let [(src, 0)] = feeds[..] {
-        if graph.input_of(id, 0) == Some(src) {
-            splice_downstream(graph, src, 0, id);
+        if !how.branch && graph.input_of(id, 0) == Some(src) {
+            // A dot's consumers leave on the output the dot carries.
+            let out = if graph.is_dot(src) { graph.out_of(src, 0) } else { 0 };
+            splice_downstream(graph, src, out, id);
         }
     }
-    if let Some((p, size)) = placement(graph, id, &feeds) {
+    // A branch off something that already feeds others stands beside them.
+    let beside = how.branch
+        && feeds.len() == 1
+        && graph.edges.iter().any(|(d, _, s)| *s == feeds[0].0 && *d != id);
+    if let Some((p, size)) = placement(graph, id, &feeds, beside).filter(|_| !how.here) {
         let d = p - graph.node(id).map(|n| n.pos).unwrap_or(p);
         let mut moved = vec![id];
         moved.extend(crate::breakout::companions(graph, &[id]));
@@ -1438,7 +1482,7 @@ pub(crate) fn add_wired(
 /// node between, and beside that midpoint when there is not, so the wires
 /// still run downhill. Then it steps past anything already standing there.
 /// `None` when nothing feeds it: the caller's point stands.
-fn placement(graph: &EditorGraph, id: u64, feeds: &[(u64, usize)]) -> Option<(Pos2, f32)> {
+fn placement(graph: &EditorGraph, id: u64, feeds: &[(u64, usize)], beside: bool) -> Option<(Pos2, f32)> {
     let srcs: Vec<&ENode> = feeds.iter().filter_map(|(s, _)| graph.node(*s)).collect();
     if srcs.is_empty() {
         return None;
@@ -1449,7 +1493,10 @@ fn placement(graph: &EditorGraph, id: u64, feeds: &[(u64, usize)]) -> Option<(Po
     let low = srcs.iter().map(|n| n.pos.y).fold(f32::MIN, f32::max);
     let mut y = low + step;
     let mut sideways = false;
-    if srcs.len() == 1 {
+    if beside {
+        x += step;
+        sideways = true;
+    } else if srcs.len() == 1 {
         // What the new node feeds after the splice, nearest first.
         let below = graph
             .edges
@@ -3439,6 +3486,15 @@ pub struct NodeEditor {
     grab_many: Vec<(u64, u32)>,
     /// Hold `.` and press a wire or a dot: the pull setting its tension.
     dot_place: Option<DotPlace>,
+    /// When `.` went down over the graph, while nothing has been pressed
+    /// since: let go soon enough it is a TAP, which makes a dot.
+    dot_tap: Option<f64>,
+    /// The live noodle was pulled off a dot's handle: dropped on empty
+    /// canvas it opens the search there, rather than coming to nothing.
+    dot_out: bool,
+    /// Where each dot's pull-out handle was drawn last pass, on screen
+    /// (tests).
+    pub(crate) dot_handles: Vec<(u64, Pos2)>,
     /// Selected backdrops. Kept apart from the node selection: Delete on a
     /// backdrop must remove the backdrop, never the nodes it sits behind.
     /// Public so the properties rack can lead with a panel for them.
@@ -3883,6 +3939,9 @@ impl Default for NodeEditor {
             grab: None,
             grab_many: Vec::new(),
             dot_place: None,
+            dot_tap: None,
+            dot_out: false,
+            dot_handles: Vec::new(),
             sel_groups: Vec::new(),
             group_hits: Vec::new(),
             bubble_hits: Vec::new(),
@@ -4963,6 +5022,26 @@ enum DotPress {
     Wire((u64, usize, u64), Pos2),
 }
 
+/// How long `.` may be held and still be a tap, seconds.
+const DOT_TAP_S: f64 = 0.4;
+
+/// How near a noodle a double-click must be to cut a dot into it, screen
+/// px: tighter than the hover, so the canvas between noodles still resets.
+const DOT_WIRE_HIT: f32 = 8.0;
+
+/// A dot's pull-out handle on screen: a nodule downstream of the bead and to
+/// the right of its flow, clear of the noodle already leaving it. Drag it
+/// for a new noodle (the bead itself moves the dot).
+fn dot_handle_at(bead: Pos2, flow: Vec2) -> Pos2 {
+    let d = if flow.length() > 1e-3 { flow.normalized() } else { Vec2::new(0.0, 1.0) };
+    bead + (d + Vec2::new(d.y, -d.x)) * (22.0 * std::f32::consts::FRAC_1_SQRT_2)
+}
+
+/// How near its dot the pointer must be for the handle to show.
+const DOT_HANDLE_NEAR: f32 = 36.0;
+/// The handle's grab radius.
+const DOT_HANDLE_HIT: f32 = 9.0;
+
 /// A live `.` pull. `reference` is the bead's automatic handle length on
 /// screen at the press; `pulling` flips once the pointer leaves the press,
 /// so a click leaves the tension alone.
@@ -5935,6 +6014,39 @@ impl NodeEditor {
             }
         }
 
+        // Each dot's pull-out handle, while the pointer is by it or the dot
+        // is selected: (dot, bead, handle). Not under another node's body.
+        let dot_handles: Vec<(u64, Pos2, Pos2)> = if self.link_mode || zoom_now < 0.2 {
+            Vec::new()
+        } else {
+            graph
+                .nodes
+                .iter()
+                .filter(|(id, n)| matches!(n.kind, NodeKind::Dot { .. }) && !hidden(id, n))
+                .filter_map(|(id, _)| {
+                    let bead = view.to_screen(dp(*id));
+                    let at = dot_handle_at(bead, tan(*id).unwrap_or(Vec2::ZERO));
+                    let near = pointer.is_some_and(|p| p.distance(bead) < DOT_HANDLE_NEAR);
+                    (near || *selection == [*id]).then_some((*id, bead, at))
+                })
+                .collect()
+        };
+        let dot_handle_hit = |p: Pos2| -> Option<u64> {
+            let (id, ..) = *dot_handles.iter().find(|(.., at)| p.distance(*at) < DOT_HANDLE_HIT)?;
+            let (node, out, inp) = hits_at(p);
+            let other = |n: u64| n != id;
+            (!node.is_some_and(other)
+                && !out.is_some_and(|o| other(o.0))
+                && !inp.is_some_and(|i| other(i.0)))
+            .then_some(id)
+        };
+        let hit_dot_handle = pointer.and_then(dot_handle_hit);
+        if hit_dot_handle.is_some() && resp.hovered() && self.drag.is_none() && self.grab.is_none() {
+            resp.clone().on_hover_text_at_pointer(
+                "drag: pull a noodle out of this dot\ndrop it on empty canvas to add a node there",
+            );
+        }
+
         // The wire under the pointer and the point ON it nearest the cursor
         // — what a dot gets cut into. Resolved to a VALUE here rather than
         // left as a closure: everything below this line mutates the graph.
@@ -6175,6 +6287,8 @@ impl NodeEditor {
                 bb.center()
             };
             let o_chan = origin.and_then(chan_hit_at);
+            let o_dot = origin.and_then(dot_handle_hit);
+            self.dot_out = false;
             // Blender's emulated-MMB chords (`nav::drag_nav`) outrank every
             // canvas gesture, exactly as real MMB does — the tablet hand
             // has no other way to nav from on top of a node or socket
@@ -6291,6 +6405,9 @@ impl NodeEditor {
                 } else {
                     Some(DragKind::CableFrom(PSrc::Chan(id, ch)))
                 }
+            } else if let Some(id) = o_dot {
+                self.dot_out = true;
+                Some(DragKind::WireFromOutput(id, graph.out_of(id, 0)))
             } else if let Some((id, o)) =
                 // A dot's sockets sit ON the bead: left to the sockets,
                 // every press would start a wire and the dot could never be
@@ -7041,6 +7158,25 @@ impl NodeEditor {
                         if self.patch_mode && graph.input_of(dst, input) != before {
                             graph.hidden_wires.insert((dst, input));
                         }
+                    } else if let Some(p) = pointer.filter(|p| {
+                        // Pulled out of a dot and dropped on empty canvas
+                        // (not back by the dot): add a node there, on it.
+                        self.dot_out
+                            && !self.patch_mode
+                            && hit_node.is_none()
+                            && vrect.contains(*p)
+                            && graph
+                                .node(src)
+                                .is_some_and(|n| p.distance(view.to_screen(n.pos)) > DOT_HANDLE_NEAR)
+                    }) {
+                        *selection = vec![src];
+                        self.sel_groups.clear();
+                        self.search = Some(NodeSearch {
+                            at: view.to_graph(p),
+                            query: String::new(),
+                            sel: 0,
+                            how: AddHow { branch: true, here: true },
+                        });
                     }
                 }
                 Some(DragKind::LayerReorder { node, from, .. }) => {
@@ -7214,6 +7350,47 @@ impl NodeEditor {
             }
         }
 
+        // --- `.` TAPPED: a dot, with no click at all. In the noodle under
+        // the pointer; else after the selected node, its consumers moved
+        // onto it (shift: a branch off it, always); else loose at the
+        // pointer. A press while `.` is down is the gesture above instead.
+        if ui.input(|i| crate::keymap::pressed(i, crate::keymap::Act::GraphDot)) {
+            let free = resp.hovered()
+                && !ui.ctx().egui_wants_keyboard_input()
+                && !crate::keymap::capturing()
+                && self.drag.is_none()
+                && self.grab.is_none()
+                && self.grab_many.is_empty()
+                && self.pie.is_none()
+                && self.ops_pie.is_none()
+                && self.node_pie.is_none()
+                && self.region_menu.is_none()
+                && !self.link_mode;
+            self.dot_tap = free.then(|| ui.input(|i| i.time));
+        }
+        if ui.input(|i| i.pointer.any_down() || i.pointer.any_pressed()) {
+            self.dot_tap = None;
+        }
+        if ui.input(|i| crate::keymap::released(i, crate::keymap::Act::GraphDot)) {
+            let (now, shift) = ui.input(|i| (i.time, i.modifiers.shift));
+            let tapped = self.dot_tap.take().is_some_and(|t| now - t < DOT_TAP_S);
+            if let Some(p) = pointer.filter(|_| tapped && resp.hovered()) {
+                let on_wire = wire_under.filter(|_| !shift && hit_node.is_none());
+                if let Some((edge, at)) = on_wire {
+                    *selection = vec![cut_dot(graph, edge, at)];
+                } else if !self.patch_mode {
+                    let mut from: Vec<u64> = selection.first().copied().into_iter().collect();
+                    let at = view.to_graph(p);
+                    let how = AddHow::branch(shift);
+                    let dot = NodeKind::dot(PortKind::Image);
+                    let id = add_wired_as(graph, dot, at, &mut from, zoom_now, false, how);
+                    *selection = vec![id];
+                }
+                self.sel_groups.clear();
+                self.sel_port = None;
+            }
+        }
+
         // --- selection clicks (manual press->release tracking; egui's click
         // attribution proved timing-flaky under synthetic input) ---
         if ui.input(|i| i.pointer.primary_pressed())
@@ -7226,7 +7403,11 @@ impl NodeEditor {
             // A `.` press belongs to its dot.
             && self.dot_place.is_none()
         {
-            self.press_state = pointer.map(|p| (p, hit_node, hit_port));
+            // A press on a dot's handle is a press on its output.
+            self.press_state = pointer.map(|p| match hit_dot_handle {
+                Some(d) => (p, Some(d), Some(Port::Out(d, graph.out_of(d, 0)))),
+                None => (p, hit_node, hit_port),
+            });
         }
         if ui.input(|i| i.pointer.primary_released()) {
             if let (Some((op, p_node, p_port)), Some(p)) = (self.press_state.take(), pointer) {
@@ -7436,7 +7617,19 @@ impl NodeEditor {
                 .map(|(id, ..)| *id)
         });
         if resp.double_clicked() && !(name_hit.is_some() && hit_node.is_none()) {
+            let on_wire = wire_under
+                .filter(|(_, at)| {
+                    !ui.input(|i| i.modifiers.any())
+                        && pointer.is_some_and(|p| view.to_screen(*at).distance(p) < DOT_WIRE_HIT)
+                });
             match hit_node {
+                // Double-click a noodle: a dot in it, right there. A socket
+                // or a backdrop tab under the pointer is not the noodle.
+                None if on_wire.is_some() && hit_port.is_none() && hit_dot_handle.is_none() => {
+                    if let Some((edge, at)) = on_wire {
+                        *selection = vec![cut_dot(graph, edge, at)];
+                    }
+                }
                 // Double-click a node: pin its properties (same as Z-click,
                 // just discoverable without knowing the modifier). A node
                 // with an external editor opens it too — a Blender node's
@@ -7484,18 +7677,21 @@ impl NodeEditor {
             && !ui.ctx().egui_wants_keyboard_input()
         {
             let at = pointer.map(|p| view.to_graph(p)).unwrap_or(Pos2::ZERO);
-            self.search = Some(NodeSearch { at, query: String::new(), sel: 0 });
+            // Shift+Tab: the search adds on a new branch (so does shift held
+            // at the pick).
+            let how = AddHow::branch(ui.input(|i| i.modifiers.shift));
+            self.search = Some(NodeSearch { at, query: String::new(), sel: 0, how });
         }
         // Quick create (ctrl+Tab, then one key): `keymap::quick_pre` arms
         // it and turns the key into a pick; the add is the search's own.
         crate::keymap::set_graph_hovered(resp.hovered() && self.search.is_none());
-        if let Some(act) = crate::keymap::take_quick_pick() {
+        if let Some((act, branch)) = crate::keymap::take_quick_pick() {
             let at = pointer.map(|p| view.to_graph(p)).unwrap_or(Pos2::ZERO);
             if let Some(kind) = self.quick_kind(act, graph.node_status_min, *next_read_slot) {
                 if kind.reader_slot().is_some() {
                     *next_read_slot += 1;
                 }
-                let id = add_wired(graph, kind, at, selection, self.zoom, self.patch_mode);
+                let id = add_wired_as(graph, kind, at, selection, self.zoom, self.patch_mode, AddHow::branch(branch));
                 self.added.push(id);
             }
         }
@@ -8713,7 +8909,8 @@ impl NodeEditor {
                         });
                     }
                     if let Some(kind) = add {
-                        let id = add_wired(graph, kind, gpos, selection, zoom, self.patch_mode);
+                        let how = AddHow::branch(ui.input(|i| i.modifiers.shift));
+                        let id = add_wired_as(graph, kind, gpos, selection, zoom, self.patch_mode, how);
                         self.added.push(id);
                         ui.close();
                     }
@@ -9055,7 +9252,7 @@ impl NodeEditor {
                 item(km::Act::GraphNodePie, "hold: node pie"),
                 item(km::Act::GraphSourcePie, "hold: global patch"),
                 item(km::Act::GraphRegionPie, "hold: region patch"),
-                item(km::Act::GraphSearch, "search"),
+                item(km::Act::GraphSearch, "search (shift: new branch)"),
                 item(km::Act::GraphQuickCreate, "quick create: then one key adds a node"),
                 item(km::Act::GraphGrab, "grab a noodle (several selected: all their noodles)"),
                 item(km::Act::GraphTidy, "tidy"),
@@ -9073,7 +9270,7 @@ impl NodeEditor {
                 item(km::Act::GraphSwapInputs, "tap: swap inputs · hold + drag: scale spacing"),
                 item(km::Act::GraphFrame, "frame"),
                 item(km::Act::GraphRotate, "hold + drag: rotate"),
-                item(km::Act::GraphDot, "hold + click a wire: dot (drag for tension)"),
+                item(km::Act::GraphDot, "tap: dot · hold + drag a wire: tension"),
             ];
             let strip = crate::hudkeys::TopStrip::new(&painter, rect, &items);
             strip.draw_caps(&painter);
@@ -10190,6 +10387,24 @@ impl NodeEditor {
             }
         }
 
+        // Dots' pull-out handles: a short stalk off the bead to a nodule.
+        self.dot_handles.clear();
+        if self.drag.is_none() && self.grab.is_none() && self.dot_place.is_none() && !overlay {
+            for (id, bead, at) in &dot_handles {
+                let Some(n) = graph.node(*id) else { continue };
+                let col = pipe_color(n.kind.output_kind_at(0)).unwrap_or_else(theme::port_out);
+                let hot = hit_dot_handle == Some(*id);
+                painter.line_segment([*bead, *at], Stroke::new(1.5, col.gamma_multiply(0.6)));
+                painter.circle(
+                    *at,
+                    if hot { 6.5 } else { 4.5 },
+                    col,
+                    Stroke::new(1.0, theme::graph_bg()),
+                );
+                self.dot_handles.push((*id, *at));
+            }
+        }
+
         // A `.` pull: a faint ring where the tension is 1, a ring through the
         // pointer, and the number.
         if let (Some(pull), Some(p)) = (self.dot_place.filter(|d| d.pulling), pointer) {
@@ -11187,7 +11402,9 @@ impl NodeEditor {
         }
 
         // --- tab search popup ---
-        if let Some(NodeSearch { at: gpos, query, sel }) = &mut self.search {
+        if let Some(NodeSearch { at: gpos, query, sel, how }) = &mut self.search {
+            let mut how = *how;
+            how.branch |= ui.input(|i| i.modifiers.shift);
             let gpos = *gpos;
             let spos = view.to_screen(gpos);
             let mut close = resp.clicked();
@@ -11211,7 +11428,11 @@ impl NodeEditor {
                     egui::Frame::window(ui.style()).show(ui, |ui| {
                         ui.set_width(160.0);
                         let te = ui.add(
-                            egui::TextEdit::singleline(query).hint_text("add node…"),
+                            egui::TextEdit::singleline(query).hint_text(if how.branch && !selection.is_empty() {
+                                "add on a new branch…"
+                            } else {
+                                "add node…"
+                            }),
                         );
                         te.request_focus();
                         // A new letter re-ranks everything, so the walk
@@ -11327,7 +11548,7 @@ impl NodeEditor {
                 }
                 // Wired from the selection and placed from its wiring — the
                 // same add every creation path makes (`add_wired`).
-                let id = add_wired(graph, kind, gpos, selection, self.zoom, self.patch_mode);
+                let id = add_wired_as(graph, kind, gpos, selection, self.zoom, self.patch_mode, how);
                 self.added.push(id);
                 close = true;
             }
@@ -11571,7 +11792,8 @@ impl NodeEditor {
                     if e.reader {
                         *next_read_slot += 1;
                     }
-                    let id = add_wired(graph, (e.make)(slot), view.to_graph(c), selection, zoom, self.patch_mode);
+                    let how = AddHow::branch(ui.input(|i| i.modifiers.shift));
+                    let id = add_wired_as(graph, (e.make)(slot), view.to_graph(c), selection, zoom, self.patch_mode, how);
                     self.added.push(id);
                     *self.use_counts.entry(e.label.to_string()).or_insert(0) += 1;
                     self.use_counts_dirty = true;
@@ -11996,6 +12218,43 @@ mod tests {
         let m = g.node(grade).unwrap().kind.mask_input().unwrap();
         let bridge = connect_or_bridge(&mut g, read, 0, grade, m, 3.0).expect("a ToMatte");
         assert_eq!(g.node(bridge).unwrap().size, 0.3);
+    }
+
+    /// Shift at the pick: a new branch, everything already downstream left
+    /// where it was, and the new node clear of it. A dot too.
+    #[test]
+    fn a_branch_leaves_the_chain_alone() {
+        for dot in [false, true] {
+            let mut g = EditorGraph::default();
+            let r = g.add(NodeKind::read(0, ""), Pos2::new(0.0, 0.0));
+            let gr = g.add(NodeKind::Grade(Default::default()), Pos2::new(0.0, 200.0));
+            g.connect(gr, 0, r);
+            let mut sel = vec![r];
+            let kind = if dot { NodeKind::dot(PortKind::Image) } else { NodeKind::Grade(Default::default()) };
+            let b = add_wired_as(&mut g, kind, Pos2::ZERO, &mut sel, 1.0, false, AddHow::branch(true));
+            assert_eq!(g.input_of(gr, 0), Some(r));
+            assert_eq!(g.input_of(b, 0), Some(r));
+            assert!(g.node(b).unwrap().pos.x > 2.0 * NODE_R, "beside the column, not in it");
+            assert_eq!(sel, vec![b]);
+        }
+    }
+
+    /// Wiring to a dot takes the output the dot carries, whichever socket
+    /// index the gesture named: adding after it, or pulling out of it.
+    #[test]
+    fn a_dot_gives_the_output_it_carries() {
+        let mut g = EditorGraph::default();
+        let k = g.add(NodeKind::LumaKey(Default::default()), Pos2::ZERO);
+        let gr = g.add(NodeKind::Grade(Default::default()), Pos2::new(0.0, 300.0));
+        g.connect_out(gr, 1, k, 1);
+        let d = cut_dot(&mut g, (gr, 1, k), Pos2::new(0.0, 100.0));
+        let gr2 = g.add(NodeKind::Grade(Default::default()), Pos2::new(200.0, 300.0));
+        connect_or_bridge(&mut g, d, 0, gr2, 1, 1.0);
+        assert_eq!((g.input_of(gr2, 1), g.out_of(gr2, 1)), (Some(d), 1));
+        let mut sel = vec![d];
+        let d2 = add_wired_as(&mut g, NodeKind::dot(PortKind::Image), Pos2::ZERO, &mut sel, 1.0, false, AddHow::default());
+        assert_eq!((g.input_of(gr, 1), g.out_of(gr, 1)), (Some(d2), 1));
+        assert_eq!((g.input_of(d2, 0), g.out_of(d2, 0)), (Some(d), 1));
     }
 
     #[test]
@@ -13200,6 +13459,72 @@ mod ortho_hit_tests {
             } else {
                 assert!(dot.is_none(), "curves: that spot is off the wire");
             }
+        }
+    }
+
+    fn the_dot(rig: &Rig) -> Option<u64> {
+        rig.g.nodes.iter().find(|(_, n)| matches!(n.kind, NodeKind::Dot { .. })).map(|(id, _)| *id)
+    }
+
+    /// `.` tapped over a noodle, and a double-click on one, each cut a dot
+    /// in there; held too long, the tap makes nothing.
+    #[test]
+    fn a_tap_or_a_double_click_cuts_a_dot() {
+        let none = egui::Modifiers::default();
+        for how in ["tap", "hold", "double"] {
+            let mut rig = Rig::new(true);
+            let at = rig.on_the_run();
+            rig.frames(2, vec![egui::Event::PointerMoved(at)], none);
+            if how == "double" {
+                for _ in 0..2 {
+                    rig.frames(1, vec![button(at, true, none)], none);
+                    rig.frames(1, vec![button(at, false, none)], none);
+                }
+            } else {
+                rig.frames(if how == "tap" { 4 } else { 60 }, vec![period(true)], none);
+                rig.frames(1, vec![period(false)], none);
+            }
+            let dot = the_dot(&rig);
+            assert_eq!(dot.is_some(), how != "hold", "{how}");
+            if let Some(dot) = dot {
+                assert_eq!(rig.g.input_of(rig.grade, 0), Some(dot), "{how}");
+                assert_eq!(rig.g.input_of(dot, 0), Some(rig.read), "{how}");
+                let bead = rig.to_screen(rig.g.node(dot).unwrap().pos);
+                assert!(bead.distance(at) < 2.0, "{how}: {bead:?} vs {at:?}");
+            }
+        }
+    }
+
+    /// A dot's handle pulls a noodle out of it: onto an input it wires,
+    /// onto empty canvas it opens the search there. The bead still moves.
+    #[test]
+    fn a_dots_handle_pulls_a_noodle_out() {
+        let none = egui::Modifiers::default();
+        for onto_input in [true, false] {
+            let mut rig = Rig::new(false);
+            let wire = (rig.grade, 0, rig.read);
+            let dot = cut_dot(&mut rig.g, wire, Pos2::new(100.0, -20.0));
+            let other = rig.g.add(NodeKind::Grade(Default::default()), Pos2::new(-200.0, 160.0));
+            rig.frames(60, Vec::new(), none);
+            let bead = rig.to_screen(rig.g.node(dot).unwrap().pos);
+            rig.frames(2, vec![egui::Event::PointerMoved(bead)], none);
+            let from = rig.ed.dot_handles.iter().find(|(d, _)| *d == dot).expect("handle shown by the dot").1;
+            let to = if onto_input {
+                rig.to_screen(rig.ed.stalks[&(other, 0)].0)
+            } else {
+                rig.to_screen(Pos2::new(-200.0, -120.0))
+            };
+            rig.frames(2, vec![egui::Event::PointerMoved(from)], none);
+            rig.frames(1, vec![button(from, true, none)], none);
+            for k in 1..=10 {
+                rig.frames(1, vec![egui::Event::PointerMoved(from + (to - from) * (k as f32 / 10.0))], none);
+            }
+            rig.frames(1, vec![button(to, false, none)], none);
+            assert_eq!(rig.g.input_of(rig.grade, 0), Some(dot), "what it fed is untouched");
+            assert_eq!(rig.g.input_of(other, 0), onto_input.then_some(dot));
+            assert_eq!(rig.ed.test_search_open(), !onto_input);
+            let now = rig.to_screen(rig.g.node(dot).unwrap().pos);
+            assert!(now.distance(bead) < 1.0, "the handle must not move the dot");
         }
     }
 

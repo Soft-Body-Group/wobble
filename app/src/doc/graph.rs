@@ -571,6 +571,14 @@ impl EditorGraph {
     /// Wire `src`'s output `out` into `dst`'s `input`. Output 0 leaves no
     /// side-table entry, so an ordinary connection stays exactly what it was.
     pub fn connect_out(&mut self, dst: u64, input: usize, src: u64, out: u32) {
+        // A wired dot has one output to give: the one it carries, which the
+        // engine reads off each consumer's own wire. Whoever wires to a dot
+        // by its only socket means that one.
+        let out = if self.is_dot(src) && self.input_of(src, 0).is_some() {
+            self.out_of(src, 0)
+        } else {
+            out
+        };
         self.edges.retain(|(d, i, _)| !(*d == dst && *i == input));
         self.edges.push((dst, input, src));
         if out == 0 {

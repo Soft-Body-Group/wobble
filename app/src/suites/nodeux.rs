@@ -165,7 +165,7 @@ impl Gfx {
                 }
                 next = 13;
             }
-            // --- `.` is HELD: a tap alone cuts nothing; hold + press ON the
+            // --- `.`: a TAP over a noodle cuts a dot into it; hold + press ON the
             // transform -> grade wire cuts a dot there and the drag pulls
             // its tension; hold + click cuts one at the automatic curve;
             // hold + drag on a dot re-pulls it. The engine graph must not
@@ -179,9 +179,14 @@ impl Gfx {
                 return;
             }
             60 => {
-                if the_dot(self).is_some() {
-                    fail("tapping `.` alone cut a dot — it is a held key now".into());
-                }
+                let Some(dot) = the_dot(self) else {
+                    fail("tapping `.` over a noodle cut no dot".into())
+                };
+                spliced(self, dot);
+                elided(self, dot, bid);
+                // Out again: the held gesture cuts its own.
+                self.egraph.remove(dot);
+                self.selected.clear();
                 hold_dot(raw, true);
                 next = 61;
             }
@@ -1060,7 +1065,7 @@ impl Gfx {
             }
             961 => {
                 println!(
-                    "NODEUX TEST PASS: magnet one-port rule, S swap, hold-. dots (tap cuts nothing, \
+                    "NODEUX TEST PASS: magnet one-port rule, S swap, hold-. dots (tap cuts one, \
                      press+drag pulls tension, click places, drag re-pulls) + elide, \
                      Z/X taps, G-grab landing, ⌘G shaped backdrop (grip scales members, held S + drag spreads them), dot body-drag + shift-click cut, A-swipe align, T tidy, \
                      N + double-click-the-name rename (Enter commits, Esc cancels), noodle legend words on hover, \

@@ -287,8 +287,18 @@ reach follows the pointer: close in pulls the wires into a sharp corner,
 further out swings them wide, and a faint ring marks the automatic curve
 (tension 1, which the pull snaps to). Hold `.` and drag an existing dot to
 change its tension later. Shift-click on a wire, or "cut a dot in here" on
-its right-click menu, also drops a dot at the automatic curve. Tapping `.`
-on its own does nothing: the click on the wire is the gesture.
+its right-click menu, also drops a dot at the automatic curve. **Tapping `.`** needs
+no click: a dot in the wire under the pointer, else after the selected node
+(shift+`.`: on a new branch), else loose at the pointer. Double-clicking a
+wire drops one too. **Pull a noodle out of a dot** by the nodule that shows
+beside it when the pointer is near or it is selected: drop it on an input to
+wire it, or on empty canvas to add a node there, fed by the dot. A click on
+the nodule selects the dot and its output.
+
+**Shift while adding a node** (shift+Tab, shift+Enter or shift-click in the
+search, shift with a quick-create letter, a menu pick or a node-pie release)
+hangs it off the selected node as a new branch, beside what is already
+downstream, instead of inserting it into the chain.
 
 ## Right-angle noodles
 

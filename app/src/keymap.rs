@@ -955,7 +955,7 @@ pub const DEFS: &[Def] = &[
     def(
         Act::GraphDot,
         "graph.dot",
-        "hold + click a wire: routing dot (drag for tension)",
+        "tap: a dot (shift: new branch) · hold + click a wire: dot (drag for tension)",
         Scope::Graph,
         Binding::plain(Key::Period),
         KeyOnly,
@@ -1595,7 +1595,7 @@ static QUICK_ARMED: AtomicBool = AtomicBool::new(false);
 /// stamps it): quick create only arms there, like the search.
 static GRAPH_HOVERED: AtomicBool = AtomicBool::new(false);
 /// The letter's action, waiting for the graph editor to take it.
-static QUICK_PICK: RwLock<Option<Act>> = RwLock::new(None);
+static QUICK_PICK: RwLock<Option<(Act, bool)>> = RwLock::new(None);
 
 /// Is quick create waiting for its key?
 pub fn quick_armed() -> bool {
@@ -1612,15 +1612,28 @@ pub fn set_graph_hovered(on: bool) {
     }
 }
 
-/// The quick-create pick, once: the editor adds it.
-pub fn take_quick_pick() -> Option<Act> {
+/// The quick-create pick, once: the editor adds it, on a new branch when
+/// the flag says so (shift was held with the letter).
+pub fn take_quick_pick() -> Option<(Act, bool)> {
     QUICK_PICK.write().unwrap().take()
 }
 
 /// The quick-create action a pressed key fires, if any. The arming chord's
 /// modifiers may still be held (ctrl+Tab, then G before letting go of
 /// ctrl): those are taken off before matching.
-fn quick_hit(key: Key, mods: Modifiers) -> Option<Act> {
+///
+/// Shift asks for a new branch (the flag) and is taken off too, unless the
+/// letter is bound with shift or shift is part of the arming chord.
+fn quick_hit(key: Key, mods: Modifiers) -> Option<(Act, bool)> {
+    quick_hit_exact(key, mods).map(|a| (a, false)).or_else(|| {
+        (mods.shift && !binding(Act::GraphQuickCreate).mods.shift)
+            .then(|| quick_hit_exact(key, Modifiers { shift: false, ..mods }))
+            .flatten()
+            .map(|a| (a, true))
+    })
+}
+
+fn quick_hit_exact(key: Key, mods: Modifiers) -> Option<Act> {
     let arm = binding(Act::GraphQuickCreate).mods;
     let lifted = Modifiers {
         alt: mods.alt && !arm.alt,
@@ -1678,6 +1691,8 @@ fn quick_events(raw: &mut egui::RawInput, events: Vec<egui::Event>) {
             continue;
         }
         match &e {
+            // Shift going down is the branch modifier, not the key.
+            egui::Event::Key { key: Key::ShiftLeft | Key::ShiftRight, .. } => raw.events.push(e),
             // Repeats of the held chord, and releases, decide nothing.
             egui::Event::Key { pressed: true, repeat: false, key, modifiers, .. } => {
                 if *key != Key::Escape {
@@ -2813,13 +2828,13 @@ mod tests {
     }
 
     /// The letter after ctrl+Tab matches with ctrl let go or still held;
-    /// shift is not lifted (shift+G is not G).
+    /// shift asks for a new branch.
     #[test]
     fn quick_hit_lifts_the_arming_chord() {
         reset_all();
-        assert_eq!(quick_hit(Key::G, Modifiers::NONE), Some(Act::QuickGrade));
-        assert_eq!(quick_hit(Key::G, Modifiers::CTRL), Some(Act::QuickGrade));
-        assert_eq!(quick_hit(Key::G, Modifiers::SHIFT), None);
+        assert_eq!(quick_hit(Key::G, Modifiers::NONE), Some((Act::QuickGrade, false)));
+        assert_eq!(quick_hit(Key::G, Modifiers::CTRL), Some((Act::QuickGrade, false)));
+        assert_eq!(quick_hit(Key::G, Modifiers::SHIFT), Some((Act::QuickGrade, true)));
         assert_eq!(quick_hit(Key::J, Modifiers::NONE), None);
     }
 

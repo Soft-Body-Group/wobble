@@ -142,10 +142,39 @@ impl Gfx {
                         self.egraph.input_of(b, 0)
                     ));
                 }
+                // Shift with the letter: a second branch off the Grade.
+                self.selected = vec![g];
+                self.test.quickadd_n = count(self);
+            }
+            32 => key(raw, egui::Key::Tab, true, ctrl),
+            33 => {
+                key(raw, egui::Key::Tab, false, ctrl);
+                key(raw, egui::Key::ShiftLeft, true, egui::Modifiers::SHIFT);
+            }
+            34 => {
+                key(raw, egui::Key::B, true, egui::Modifiers::SHIFT);
+                key(raw, egui::Key::B, false, egui::Modifiers::SHIFT);
+                key(raw, egui::Key::ShiftLeft, false, none);
+            }
+            35 => {}
+            36 => {
+                let g = newest(self, &|k| matches!(k, NodeKind::Grade(_))).unwrap();
+                let blurs: Vec<u64> = self
+                    .egraph
+                    .nodes
+                    .iter()
+                    .filter(|(id, n)| {
+                        matches!(n.kind, NodeKind::Blur(_)) && self.egraph.input_of(**id, 0) == Some(g)
+                    })
+                    .map(|(id, _)| *id)
+                    .collect();
+                if count(self) != self.test.quickadd_n + 1 || blurs.len() != 2 {
+                    fail("shift+B should hang a second Blur off the Grade, leaving the first");
+                }
                 println!(
                     "QUICKADD TEST PASS: ctrl+Tab arms without opening the search, G adds a \
                      Grade, Escape and an unmapped key cancel (Escape eaten), ctrl held + B \
-                     adds a Blur fed by the selection"
+                     adds a Blur fed by the selection, shift + B adds one on a new branch"
                 );
                 std::process::exit(0);
             }
