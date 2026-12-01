@@ -33,6 +33,7 @@ pub enum Icon {
     Starfield,
     Splat,
     Planet,
+    Sphere,
     Plasma,
     Particles,
     GlintKernel,
@@ -175,6 +176,7 @@ pub const NODES: &[Node] = &[
     n(Icon::Starfield, "Starfield", Slot::node_starfield),
     n(Icon::Splat, "Splat", Slot::node_splat),
     n(Icon::Planet, "Planet", Slot::node_planet),
+    n(Icon::Sphere, "Sphere", Slot::node_sphere),
     n(Icon::Plasma, "Plasma", Slot::node_plasma),
     n(Icon::Particles, "Particles", Slot::node_particles),
     n(Icon::GlintKernel, "Glint Kernel", Slot::node_glint_kernel),
@@ -847,6 +849,7 @@ fn body(painter: &Painter, icon: Icon, sp: Pos2, r: f32, scale: f32, fill: Color
         Icon::Starfield => starfield(painter, sp, r, fill, stroke),
         Icon::Splat => splat(painter, sp, r, fill, stroke),
         Icon::Planet => planet(painter, sp, r, fill, stroke),
+        Icon::Sphere => sphere(painter, sp, r, fill, stroke),
         Icon::Plasma => plasma(painter, sp, r, fill, stroke),
         Icon::Particles => particles(painter, sp, r, fill, stroke),
         Icon::GlintKernel => glint_kernel(painter, sp, r, fill, stroke),
@@ -1808,6 +1811,14 @@ fn planet(painter: &Painter, c: Pos2, r: f32, fill: Color32, stroke: Stroke) {
         painter.line_segment([Pos2::new(c.x - w, y), Pos2::new(c.x + w, y)], stroke);
     }
     painter.circle_stroke(Pos2::new(c.x + rr * 0.35, c.y - rr * 0.35), rr * 0.18, stroke);
+}
+
+/// `app/src/nodes/sphere.rs` `glyph`.
+fn sphere(painter: &Painter, c: Pos2, r: f32, fill: Color32, stroke: Stroke) {
+    let rr = r * 0.8;
+    painter.circle(c, rr, fill, stroke);
+    painter.line_segment([Pos2::new(c.x - rr, c.y), Pos2::new(c.x + rr, c.y)], stroke);
+    painter.add(egui::Shape::ellipse_stroke(c, egui::vec2(rr * 0.5, rr), stroke));
 }
 
 /// `app/src/nodes/starfield.rs` `glyph`.

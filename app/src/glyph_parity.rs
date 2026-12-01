@@ -24,6 +24,7 @@ fn icon_of(kind: &NodeKind) -> Option<Icon> {
         NodeKind::Starfield(_) => Icon::Starfield,
         NodeKind::Splat(_) => Icon::Splat,
         NodeKind::Planet(_) => Icon::Planet,
+        NodeKind::Sphere(_) => Icon::Sphere,
         NodeKind::Plasma(_) => Icon::Plasma,
         NodeKind::Particles(_) | NodeKind::ParticleNode(_) => Icon::Particles,
         NodeKind::GlintKernel(_) => Icon::GlintKernel,

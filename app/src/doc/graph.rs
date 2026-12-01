@@ -1254,6 +1254,9 @@ impl EditorGraph {
             if let NodeKind::Planet(p) = &mut kind {
                 p.time = t.unwrap_or(0.0);
             }
+            if let NodeKind::Sphere(p) = &mut kind {
+                p.time = t.unwrap_or(0.0);
+            }
             if let NodeKind::Grain(p) = &mut kind {
                 p.time = t.unwrap_or(0.0);
             }
@@ -1463,6 +1466,7 @@ impl EditorGraph {
                     NodeKind::Noise(p) => p.time = st,
                     NodeKind::Sdf(p) => p.time = st,
                     NodeKind::Planet(p) => p.time = st,
+                    NodeKind::Sphere(p) => p.time = st,
                     NodeKind::Grain(p) => p.time = st,
                     NodeKind::Plasma(p) => p.time = st,
                     NodeKind::Particles(p) => p.time = st,

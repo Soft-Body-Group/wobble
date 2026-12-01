@@ -14,6 +14,29 @@ pub(crate) fn panel(
     let mut hud_drag_out: Option<widgets::HudSlider> = None;
     widgets::gen_format_row(ui, ("noise-format", node), &mut n.size, &mut n.inherit);
     noise_preset_row(ui, node, &mut n.graph);
+    {
+        use engine::graph::NoiseProjection::{Flat, Latlong};
+        ui.horizontal(|ui| {
+            ui.add_sized([52.0, 16.0], egui::Label::new(egui::RichText::new("project").small()));
+            ui.selectable_value(&mut n.projection, Flat, egui::RichText::new("flat").small());
+            ui.selectable_value(&mut n.projection, Latlong, egui::RichText::new("latlong").small())
+                .on_hover_text(
+                    "the field in 3D on a sphere, unwrapped as an equirect: no seam, no pinch \
+                     at the poles. For a Sphere or an Env; a moving fBm costs about twice as much",
+                );
+            if n.projection == Latlong && (n.inherit || n.size.0 != n.size.1 * 2) {
+                let size = (n.size.0, n.size.0 / 2);
+                if ui
+                    .small_button(format!("{} x {}", size.0, size.1))
+                    .on_hover_text("make the format 2:1, what a latlong is")
+                    .clicked()
+                {
+                    n.size = size;
+                    n.inherit = false;
+                }
+            }
+        });
+    }
     if let Some(hd) = widgets::slider(
         ui,
         rcx,
@@ -105,7 +128,7 @@ pub(crate) fn panel(
         );
     });
     let at = |seed: f32| {
-        engine::field::eval_cpu(&n.graph, n.probe, seed, cur_t as f32 * n.speed * n.speed_unit, 1.0)
+        n.probe_value(seed, cur_t as f32 * n.speed * n.speed_unit)
     };
     let shown = if n.two_d {
         format!("{:.4}  {:.4}", at(n.seed), at(n.seed + n.seed_offset))

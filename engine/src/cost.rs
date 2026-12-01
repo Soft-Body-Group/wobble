@@ -362,6 +362,7 @@ mod tests {
             NodeKind::Blank(Default::default()),
             NodeKind::Starfield(Default::default()),
             NodeKind::Planet(Default::default()),
+            NodeKind::Sphere(Default::default()),
             NodeKind::Plasma(Default::default()),
             NodeKind::Splat(Default::default()),
             NodeKind::Particles(Default::default()),

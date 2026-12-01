@@ -12,6 +12,7 @@ pub mod blank;
 pub mod splat;
 pub mod starfield;
 pub mod planet;
+pub mod sphere;
 pub mod plasma;
 pub mod particles;
 pub mod bokehkernel;

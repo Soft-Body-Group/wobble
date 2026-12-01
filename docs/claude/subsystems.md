@@ -964,6 +964,23 @@ story. What must stay true:
   shutter, a viewer gizmo for the placement, a tile rasteriser (big
   near-camera splats are fill-rate bound).
 
+## Sphere node + latlong Noise (`engine/src/nodes/sphere.rs`, `engine/src/field/sphere.rs`, `app/src/nodes/sphere.rs`)
+
+- **Sphere is Planet's disc with a picture on it**: same centre / radius /
+  pose / spin / limb / light, the latlong on input 0 read through
+  `Emit::input_at` inside ONE loop (`samples` a side). Fused, all uniforms.
+  Mapping is Env's, turned so the middle of the picture faces the viewer.
+- **A Noise's `projection: Latlong` evaluates the graph in 3D**, never a flat
+  picture bent round: `field::compile_in` emits every function over `vec3f`.
+  The sub-graph's slots start after `NoiseParams::header_slots()`, not `+ 1`.
+- **`field/sphere.rs` holds the WGSL and its CPU mirror**; a new field node
+  with a coordinate in it needs an arm in both (and a case in
+  `engine/tests/sphere.rs`). Coord / Shape / Roto are drawn on the latlong.
+- Nothing may depend on longitude: no east/north axes, they pinch. A warp is
+  a 3D push, a curl is `cross(grad, normal)`.
+- The CPU readers of a Noise's VALUE go through `NoiseParams::probe_value`.
+  A 2dini reading the Noise as a field still reads it flat.
+
 ## Plasma node (`engine/src/nodes/plasma.rs`, `engine/src/plasmagpu.rs`, `app/src/nodes/plasma.rs`)
 
 GPU particles along magnetic loops and streamers: a corona. README has the

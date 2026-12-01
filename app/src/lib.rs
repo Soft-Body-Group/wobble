@@ -1526,6 +1526,7 @@ fn noise_preview_graph(
     probe: [f32; 2],
     speed: f32,
     speed_unit: f32,
+    projection: engine::graph::NoiseProjection,
     t: u64,
 ) -> EditorGraph {
     let mut g = EditorGraph::default();
@@ -1542,6 +1543,7 @@ fn noise_preview_graph(
                 probe,
                 speed,
                 speed_unit,
+                projection,
                 time: t as f32,
                 ..Default::default()
             }),
@@ -11016,6 +11018,10 @@ impl Gfx {
             NodeKind::Starfield(s) if !s.inherit => Some(s.size),
             NodeKind::Splat(s) if !s.inherit => Some(s.size),
             NodeKind::Planet(s) if !s.inherit => Some(s.size),
+            // The frame the ball is in: never the latlong's format.
+            NodeKind::Sphere(s) => {
+                Some(if s.inherit { self.script_format().unwrap_or((1920, 1080)) } else { s.size })
+            }
             NodeKind::Plasma(s) if !s.inherit => Some(s.size),
             NodeKind::Particles(s) if !s.inherit => Some(s.size),
             NodeKind::GlintKernel(k) if !k.inherit => Some(k.size),
@@ -21212,7 +21218,7 @@ impl Gfx {
             if let Some(NodeKind::GeoNode(engine::geo::GeoNode::Noise { graph, scale, seed, speed })) =
                 self.egraph.view.and_then(|v| self.egraph.node(v)).map(|n| n.kind_at(t))
             {
-                return Some(noise_preview_graph(graph, (1920, 1080), scale, seed, [0.0, 0.0], speed, 1.0, t));
+                return Some(noise_preview_graph(graph, (1920, 1080), scale, seed, [0.0, 0.0], speed, 1.0, Default::default(), t));
             }
             let owner = d.from?;
             let mut g = d.graph.clone();
@@ -21313,21 +21319,21 @@ impl Gfx {
         // front of you rather than the comp it will end up in.
         if self.dive.last().is_some_and(|d| d.kind == DiveKind::Noise) {
             let owner = self.dive.last().and_then(|d| d.from);
-            let (size, scale, seed, probe, speed, speed_unit) = owner
+            let (size, scale, seed, probe, speed, speed_unit, projection) = owner
                 .and_then(|n| {
                     self.dive.last().and_then(|d| d.graph.node(n)).and_then(|e| match &e.kind {
                         NodeKind::Noise(p) => {
-                            Some((p.size, p.scale, p.seed, p.probe, p.speed, p.speed_unit))
+                            Some((p.size, p.scale, p.seed, p.probe, p.speed, p.speed_unit, p.projection))
                         }
                         // A Noise inside a drawing: its own numbers, shown
                         // at the canvas format, at the drawing's own rate.
                         NodeKind::GeoNode(engine::geo::GeoNode::Noise { scale, seed, speed, .. }) => {
-                            Some(((1920, 1080), *scale, *seed, [0.0, 0.0], *speed, 1.0))
+                            Some(((1920, 1080), *scale, *seed, [0.0, 0.0], *speed, 1.0, Default::default()))
                         }
                         _ => None,
                     })
                 })
-                .unwrap_or(((1920, 1080), 1.0, 0.0, [0.0, 0.0], 0.0, engine::graph::SPEED_UNIT));
+                .unwrap_or(((1920, 1080), 1.0, 0.0, [0.0, 0.0], 0.0, engine::graph::SPEED_UNIT, Default::default()));
             // ANY node can be looked at: the one under the viewer marker is
             // what the preview evaluates. An Output node would otherwise win
             // (`FieldGraph::output` prefers it, which is right for the
@@ -21342,7 +21348,7 @@ impl Gfx {
                 field.edges.retain(|(d, _), s| live.contains_key(d) && live.contains_key(s));
                 field.out = Some(v);
             }
-            return Some(noise_preview_graph(field, size, scale, seed, probe, speed, speed_unit, t));
+            return Some(noise_preview_graph(field, size, scale, seed, probe, speed, speed_unit, projection, t));
         }
         let mut cur = self.egraph.clone();
         let mut want = self.egraph.active_view()?;
@@ -24341,6 +24347,11 @@ impl Gfx {
                     }
                     NodeKind::Planet(s) => {
                         if let Some(h) = nodes::planet::panel(ui, &mut rcx, s, &tab, working, ungang) {
+                            hud_drag_out = Some(h);
+                        }
+                    }
+                    NodeKind::Sphere(s) => {
+                        if let Some(h) = nodes::sphere::panel(ui, &mut rcx, s, &tab) {
                             hud_drag_out = Some(h);
                         }
                     }

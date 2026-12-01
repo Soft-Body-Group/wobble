@@ -65,6 +65,7 @@ pub use crate::nodes::contrast::{ContrastDomain, ContrastParams};
 pub use crate::nodes::blank::BlankParams;
 pub use crate::nodes::starfield::{StarCam, StarDist, StarfieldParams};
 pub use crate::nodes::planet::{PlanetMode, PlanetNoise, PlanetParams};
+pub use crate::nodes::sphere::SphereParams;
 pub use crate::nodes::plasma::PlasmaParams;
 pub use crate::nodes::splat::SplatParams;
 pub use crate::nodes::particles::{ParticlesParams, PNode};
@@ -402,6 +403,8 @@ pub enum NodeKind {
     /// Noise on a sphere, as a lit disc or a latlong: stars, planets.
     /// See [`crate::nodes::planet`].
     Planet(PlanetParams),
+    /// A latlong picture on a lit sphere. See [`crate::nodes::sphere`].
+    Sphere(SphereParams),
     /// GPU particles flowing along magnetic loops and streamers off a
     /// star: a corona. See [`crate::nodes::plasma`].
     Plasma(PlasmaParams),
@@ -1073,6 +1076,23 @@ pub struct NoiseParams {
     /// what is drawn is exactly what an 8-bit Bake of it keeps.
     #[cfg_attr(feature = "serde", serde(default))]
     pub eight_bit: bool,
+    /// What the picture is OF: the flat field, or the field on a sphere
+    /// unwrapped as a latlong. A field default: older setups are flat.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub projection: NoiseProjection,
+}
+
+/// How a Noise's field meets its picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum NoiseProjection {
+    /// The picture is a flat window on the field.
+    #[default]
+    Flat,
+    /// The picture is an equirect latlong: each pixel evaluates the field
+    /// at its point on a sphere, in 3D, so it wraps with no seam and no
+    /// pinch at the poles (see `field::sphere`).
+    Latlong,
 }
 
 /// What a new Noise node multiplies its speed by (see `speed_unit`).
@@ -1107,11 +1127,33 @@ impl Default for NoiseParams {
             speed_unit: SPEED_UNIT,
             single: false,
             eight_bit: false,
+            projection: NoiseProjection::Flat,
         }
     }
 }
 
 impl NoiseParams {
+    /// vec4s ahead of the sub-graph's own: a latlong adds its format and
+    /// the sphere's radius.
+    pub fn header_slots(&self) -> usize {
+        match self.projection {
+            NoiseProjection::Flat => 1,
+            NoiseProjection::Latlong => 2,
+        }
+    }
+
+    /// The field AS DATA: its value at the probe with `seed` at the top,
+    /// in the space it is drawn in, at `phase`.
+    pub fn probe_value(&self, seed: f32, phase: f32) -> f32 {
+        match self.projection {
+            NoiseProjection::Flat => crate::field::eval_cpu(&self.graph, self.probe, seed, phase, 1.0),
+            NoiseProjection::Latlong => {
+                let p = crate::field::sphere::of_flat(self.probe, self.scale);
+                crate::field::sphere::eval_cpu(&self.graph, p, self.scale, seed, phase, 1.0)
+            }
+        }
+    }
+
     /// The animation phase every generator inside scales by its own
     /// multiplier: the tick times the speed, in this node's units.
     pub fn phase(&self) -> f32 {
@@ -6561,6 +6603,7 @@ impl NodeKind {
             NodeKind::Card3D(_) => 1,
             NodeKind::Starfield(_) => StarfieldParams::INPUTS,
             NodeKind::Planet(_) => PlanetParams::INPUTS,
+            NodeKind::Sphere(_) => SphereParams::INPUTS,
             NodeKind::Plasma(_) => PlasmaParams::INPUTS,
             NodeKind::Splat(_) => SplatParams::INPUTS,
             NodeKind::Particles(_) => ParticlesParams::INPUTS,
@@ -7312,6 +7355,10 @@ impl NodeKind {
                        across the frame (a Gradient, a render's UV pass)")
                 }
             }
+            NodeKind::Sphere(_) => {
+                s("the latlong (equirectangular) picture wrapped round the sphere: a \
+                   planet map, a Noise or a Planet drawn as a latlong")
+            }
             NodeKind::Env(_) => {
                 if input == crate::nodes::env::IMAGE_INPUT {
                     s("the latlong (equirectangular) picture: an HDRI, a sky, a 360 plate")
@@ -7563,6 +7610,7 @@ impl NodeKind {
             NodeKind::Compare(_) => {
                 if input == 0 { "A" } else { "B" }
             }
+            NodeKind::Sphere(_) => "latlong",
             NodeKind::Env(_) => {
                 if input == crate::nodes::env::IMAGE_INPUT { "latlong" } else { "camera" }
             }
@@ -8022,6 +8070,7 @@ impl NodeKind {
             NodeKind::Blank(_) => BlankParams::NAME,
             NodeKind::Starfield(_) => StarfieldParams::NAME,
             NodeKind::Planet(_) => PlanetParams::NAME,
+            NodeKind::Sphere(_) => SphereParams::NAME,
             NodeKind::Plasma(_) => PlasmaParams::NAME,
             NodeKind::Splat(_) => SplatParams::NAME,
             NodeKind::Particles(_) => ParticlesParams::NAME,
@@ -8260,6 +8309,7 @@ impl NodeKind {
             NodeKind::Blank(p) => p.topo_tag(),
             NodeKind::Starfield(p) => p.topo_tag(),
             NodeKind::Planet(p) => p.topo_tag(),
+            NodeKind::Sphere(p) => p.topo_tag(),
             NodeKind::Plasma(p) => p.topo_tag(),
             NodeKind::Splat(p) => p.topo_tag(),
             NodeKind::Particles(p) => p.topo_tag(),
@@ -8329,7 +8379,7 @@ impl NodeKind {
             // is a uniform, so turning a knob deep in a field graph is still
             // a param edit. Two dimensions emit a second call: topology too.
             NodeKind::Noise(n) => {
-                0xC00 ^ crate::field::topo_tag(&n.graph) ^ ((n.two_d as u64) << 40) ^ ((n.single as u64) << 41) ^ ((n.eight_bit as u64) << 42)
+                0xC00 ^ crate::field::topo_tag(&n.graph) ^ ((n.two_d as u64) << 40) ^ ((n.single as u64) << 41) ^ ((n.eight_bit as u64) << 42) ^ ((n.projection as u64) << 43)
             }
             // A field node never reaches a comp graph's topology.
             NodeKind::Field(_) => 32,

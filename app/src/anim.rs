@@ -2168,6 +2168,10 @@ pub fn channels_for(kind: &NodeKind) -> Vec<Channel> {
     if let NodeKind::Planet(_) = kind {
         v.extend(crate::nodes::planet::dyn_channels());
     }
+    // A Sphere's numbers, as `sphere.<name>` (`nodes::sphere`).
+    if let NodeKind::Sphere(_) = kind {
+        v.extend(crate::nodes::sphere::dyn_channels());
+    }
     // A Splat's numbers, as `splat.<name>` (`nodes::splat`).
     if let NodeKind::Splat(_) = kind {
         v.extend(crate::nodes::splat::dyn_channels());
@@ -2480,6 +2484,7 @@ pub fn get(kind: &NodeKind, ch: Channel) -> Option<f32> {
         (NodeKind::Starfield(p), _) => return crate::nodes::starfield::get(p, ch),
         (NodeKind::Splat(p), _) => return crate::nodes::splat::get(p, ch),
         (NodeKind::Planet(p), _) => return crate::nodes::planet::get(p, ch),
+        (NodeKind::Sphere(p), _) => return crate::nodes::sphere::get(p, ch),
         (NodeKind::Plasma(p), _) => return crate::nodes::plasma::get(p, ch),
         (NodeKind::Particles(p), _) => return crate::nodes::particles::get(p, ch),
         (NodeKind::LensFlare(p), _) => return crate::nodes::lensflare::get(p, ch),
@@ -2599,16 +2604,10 @@ pub fn get(kind: &NodeKind, ch: Channel) -> Option<f32> {
             // and there is nothing to sample on this side, so the probe
             // reads the field as if the mask were fully on — the same
             // "unwired means 1" convention the shader uses.
-            engine::field::eval_cpu(&n.graph, n.probe, n.seed, n.phase(), 1.0)
+            n.probe_value(n.seed, n.phase())
         }
         // Green's number: only a 2-d Noise has one.
-        (NodeKind::Noise(n), NoiseValueY) if n.two_d => engine::field::eval_cpu(
-            &n.graph,
-            n.probe,
-            n.seed + n.seed_offset,
-            n.phase(),
-            1.0,
-        ),
+        (NodeKind::Noise(n), NoiseValueY) if n.two_d => n.probe_value(n.seed + n.seed_offset, n.phase()),
         (NodeKind::Noise(n), NoiseSeedOffset) => n.seed_offset,
         (NodeKind::Mult(m), MultR) => m.value[0],
         (NodeKind::Mult(m), MultG) => m.value[1],
@@ -2783,6 +2782,7 @@ pub fn set(kind: &mut NodeKind, ch: Channel, v: f32) {
         (NodeKind::Starfield(p), _) => crate::nodes::starfield::set(p, ch, v),
         (NodeKind::Splat(p), _) => crate::nodes::splat::set(p, ch, v),
         (NodeKind::Planet(p), _) => crate::nodes::planet::set(p, ch, v),
+        (NodeKind::Sphere(p), _) => crate::nodes::sphere::set(p, ch, v),
         (NodeKind::Plasma(p), _) => crate::nodes::plasma::set(p, ch, v),
         (NodeKind::Particles(p), _) => crate::nodes::particles::set(p, ch, v),
         (NodeKind::LensFlare(p), _) => crate::nodes::lensflare::set(p, ch, v),

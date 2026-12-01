@@ -287,6 +287,7 @@ pub fn tiles_for(kind: &NodeKind) -> usize {
         NodeKind::Starfield(_) => crate::nodes::starfield::TILES,
         NodeKind::Splat(_) => crate::nodes::splat::TILES,
         NodeKind::Planet(_) => crate::nodes::planet::TILES,
+        NodeKind::Sphere(_) => crate::nodes::sphere::TILES,
         NodeKind::Plasma(_) => crate::nodes::plasma::TILES,
         NodeKind::Particles(_) | NodeKind::ParticleNode(_) => crate::nodes::particles::TILES,
         NodeKind::Mult(_)
@@ -398,6 +399,7 @@ pub fn panel_tabs(kind: &NodeKind) -> Vec<PanelTab> {
         NodeKind::Text(_) => crate::nodes::text::tabs(),
         NodeKind::Starfield(_) => crate::nodes::starfield::tabs(),
         NodeKind::Planet(_) => crate::nodes::planet::tabs(),
+        NodeKind::Sphere(_) => crate::nodes::sphere::tabs(),
         NodeKind::Plasma(_) => crate::nodes::plasma::tabs(),
         NodeKind::LensFlare(_) => crate::nodes::lensflare::tabs(),
         NodeKind::Contrast(_) => crate::nodes::contrast::tabs(),
@@ -540,6 +542,7 @@ pub fn tile_rows(kind: &NodeKind) -> usize {
         NodeKind::Godrays(_) => crate::nodes::godrays::TILE_ROWS,
         NodeKind::LensFlare(_) => crate::nodes::lensflare::TILE_ROWS,
         NodeKind::Planet(_) => crate::nodes::planet::TILE_ROWS,
+        NodeKind::Sphere(_) => crate::nodes::sphere::TILE_ROWS,
         NodeKind::Grain(_) => crate::nodes::grain::TILE_ROWS,
         NodeKind::Convolve(_) => crate::nodes::convolve::TILE_ROWS,
         NodeKind::Glint(_) => crate::nodes::glint::TILE_ROWS,

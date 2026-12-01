@@ -13,6 +13,7 @@
 //! Parameter edits rewrite that buffer; only topology changes regenerate WGSL.
 
 use crate::graph::{
+    NoiseProjection,
     BlurParams, ColorCompressParams, ColorSliceParams, DilateParams, GlowParams, Graph,
     HueRotateParams, GammaParams, ToneMapParams, UvWarpParams, DespillParams, LightwrapParams, NodeId, ScreenKeyParams, CorridorKeyParams,
     BlankParams, GradientParams, GrainParams, NodeKind, SatParams,
@@ -265,7 +266,7 @@ fn vec4_slots_for(kind: &NodeKind) -> usize {
         // One header vec4 (scale, seed) then a block per field node: a
         // whole sub-graph's numbers live inside the owning node's span, so
         // editing any of them is a param write and never a recompile.
-        NodeKind::Noise(n) => 1 + crate::field::slot_map(&n.graph).1,
+        NodeKind::Noise(n) => n.header_slots() + crate::field::slot_map(&n.graph).1,
         // A field node has no slot of its own — its numbers are inside the
         // Noise node that owns it.
         NodeKind::Field(_) => 0,
@@ -326,6 +327,7 @@ fn vec4_slots_for(kind: &NodeKind) -> usize {
         NodeKind::Blank(_) => BlankParams::VEC4_SLOTS,
         NodeKind::Starfield(_) => crate::graph::StarfieldParams::VEC4_SLOTS,
         NodeKind::Planet(_) => crate::graph::PlanetParams::VEC4_SLOTS,
+        NodeKind::Sphere(_) => crate::graph::SphereParams::VEC4_SLOTS,
         NodeKind::Plasma(_) => crate::graph::PlasmaParams::VEC4_SLOTS,
         NodeKind::Splat(_) => crate::graph::SplatParams::VEC4_SLOTS,
         NodeKind::Particles(_) => crate::graph::ParticlesParams::VEC4_SLOTS,
@@ -1437,6 +1439,9 @@ fn fbm_core(p0: vec3f, oct_in: u32, lacunarity: f32, gain: f32, seed: u32, mode:
         amp *= gain;
         freq *= lacunarity;
     }
+    return fbm_finish(sum, norm, norm2, mode);
+}
+fn fbm_finish(sum: f32, norm: f32, norm2: f32, mode: f32) -> f32 {
     // Fill 0..1. Summed noise never reaches its theoretical bounds — the
     // octaves would all have to peak together — so the raw field lands well
     // inside the range: fbm ~0.09..0.88, turbulence ~0..0.5, ridged
@@ -2541,8 +2546,10 @@ fn emit(
             // The animation phase lives in the node's own header; each
             // generator inside scales it by its own multiplier.
             let phase = format!("P.v[{slot}].z");
+            let scale = format!("P.v[{slot}].x");
+            let sphere = (n.projection == NoiseProjection::Latlong).then_some(scale.as_str());
             let entry =
-                crate::field::compile(node, &n.graph, slot + 1, &phase, &mut fns);
+                crate::field::compile_in(node, &n.graph, slot + n.header_slots(), &phase, sphere, &mut fns);
             // The mask the field reads, sampled HERE, at the pixel — the
             // compiled functions take it as an argument rather than
             // sampling it themselves, so a Warp inside the graph moves the
@@ -2574,14 +2581,19 @@ fn emit(
             match entry {
                 Some(f) => {
                     let q = fresh(tmp);
-                    // Field space is normalized on the WIDTH, so a graph
-                    // keeps its look when the format changes and y simply
-                    // runs to the aspect ratio.
-                    writeln!(
-                        body,
-                        "    let {q} = {pos} / max(P.v[0].x, 1.0) * max(P.v[{slot}].x, 1e-4);"
-                    )
-                    .unwrap();
+                    if sphere.is_some() {
+                        // The point on the sphere this latlong pixel shows.
+                        writeln!(body, "    let {q} = nzs_point({pos}, P.v[{slot} + 1].xyz);").unwrap();
+                    } else {
+                        // Field space is normalized on the WIDTH, so a graph
+                        // keeps its look when the format changes and y simply
+                        // runs to the aspect ratio.
+                        writeln!(
+                            body,
+                            "    let {q} = {pos} / max(P.v[0].x, 1.0) * max(P.v[{slot}].x, 1e-4);"
+                        )
+                        .unwrap();
+                    }
                     let n0 = fresh(tmp);
                     writeln!(body, "    let {n0} = {f}({q}, P.v[{slot}].y, {mask});").unwrap();
                     // `var` only when the 8-bit step reassigns it, so a
@@ -2843,6 +2855,7 @@ fn emit(
         NodeKind::Blank(p) => p.emit(&mut Emit::new(cx, node, tkey, pos, body, tmp, on_path)),
         NodeKind::Starfield(p) => p.emit(&mut Emit::new(cx, node, tkey, pos, body, tmp, on_path)),
         NodeKind::Planet(p) => p.emit(&mut Emit::new(cx, node, tkey, pos, body, tmp, on_path)),
+        NodeKind::Sphere(p) => p.emit(&mut Emit::new(cx, node, tkey, pos, body, tmp, on_path)),
         NodeKind::Plasma(p) => p.emit(&mut Emit::new(cx, node, tkey, pos, body, tmp, on_path)),
         NodeKind::Splat(p) => p.emit(&mut Emit::new(cx, node, tkey, pos, body, tmp, on_path)),
         NodeKind::Particles(p) => p.emit(&mut Emit::new(cx, node, tkey, pos, body, tmp, on_path)),
@@ -4420,7 +4433,14 @@ pub fn pack_params(graph: &Graph, layout: &ParamLayout, out_size: [f32; 2]) -> V
                 // no idea what time it is.
                 v[base + 2] = n.phase();
                 v[base + 3] = n.seed_offset;
-                crate::field::pack(&n.graph, base + 4, &mut v[..]);
+                // A latlong spans the node's OWN format.
+                if n.projection == NoiseProjection::Latlong {
+                    let (w, h) = graph.format_of(*id).map(|(w, h)| (w as f32, h as f32)).unwrap_or((out_size[0], out_size[1]));
+                    v[base + 4] = w.max(1.0);
+                    v[base + 5] = h.max(1.0);
+                    v[base + 6] = crate::field::sphere::radius(n.scale);
+                }
+                crate::field::pack(&n.graph, base + n.header_slots() * 4, &mut v[..]);
             }
             NodeKind::Field(_) => {}
             NodeKind::Sdf(p) => {
@@ -4608,6 +4628,16 @@ pub fn pack_params(graph: &Graph, layout: &ParamLayout, out_size: [f32; 2]) -> V
             NodeKind::Planet(p) => {
                 let fmt = graph.formats.get(id).map(|(w, h)| [*w as f32, *h as f32]).unwrap_or(out_size);
                 p.pack_fmt(&mut v[base..base + crate::graph::PlanetParams::VEC4_SLOTS * 4], fmt, graph.proxy_scale())
+            }
+            // The disc is canvas pixels (the proxy's); the lookup lands in
+            // the latlong's own format.
+            NodeKind::Sphere(p) => {
+                let src = graph
+                    .input_of(*id, crate::nodes::sphere::IMAGE_INPUT)
+                    .and_then(|s| graph.format_of(s))
+                    .map(|(w, h)| [w as f32, h as f32])
+                    .unwrap_or(out_size);
+                p.pack_fmt(&mut v[base..base + crate::graph::SphereParams::VEC4_SLOTS * 4], src, graph.proxy_scale())
             }
             // The field of view spans the node's OWN format (proxy
             // included); star size is pixels, scaled by the proxy.
@@ -5810,6 +5840,11 @@ mod node_pack_tests {
             NodeKind::Starfield(Default::default()),
             NodeKind::Planet(Default::default()),
             NodeKind::Planet(crate::graph::PlanetParams { mode: crate::graph::PlanetMode::Latlong, ..Default::default() }),
+            NodeKind::Sphere(Default::default()),
+            NodeKind::Noise(crate::graph::NoiseParams {
+                projection: crate::graph::NoiseProjection::Latlong,
+                ..crate::graph::NoiseParams::fresh()
+            }),
             NodeKind::Plasma(Default::default()),
             NodeKind::Splat(Default::default()),
             NodeKind::Splat(crate::graph::SplatParams { depth_of: Some(1), ..Default::default() }),

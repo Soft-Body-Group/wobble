@@ -30,6 +30,8 @@ use std::fmt::Write as _;
 
 /// Stock graphs the Noise panel loads.
 pub mod presets;
+/// The field evaluated ON A SPHERE (a Noise's latlong projection).
+pub mod sphere;
 
 /// Octave cap for fBm, shared with the shader text (`__FBM_MAX__`).
 pub const FBM_MAX_OCTAVES: u32 = 8;
@@ -1064,11 +1066,29 @@ pub fn compile(
     phase: &str,
     fns: &mut Vec<(String, String)>,
 ) -> Option<String> {
+    compile_in(owner, g, base, phase, None, fns)
+}
+
+/// [`compile`], with the space the field lives in: `None` is the flat
+/// picture (`p: vec2f`); `Some(scale)`, a WGSL expression for the owner's
+/// scale, is the sphere (`p: vec3f`, see [`sphere`]). Every function of one
+/// graph takes the same kind of point.
+pub fn compile_in(
+    owner: NodeId,
+    g: &FieldGraph,
+    base: usize,
+    phase: &str,
+    sphere: Option<&str>,
+    fns: &mut Vec<(String, String)>,
+) -> Option<String> {
     let out = g.output()?;
     let (map, _) = slot_map(g);
     let mut done: BTreeMap<NodeId, String> = BTreeMap::new();
     let mut stack = Vec::new();
-    emit(owner, g, base, phase, out, &map, fns, &mut done, &mut stack)
+    if sphere.is_some() {
+        fns.push(("nzs_helpers".into(), sphere::SPHERE_WGSL.replace("__FBM_MAX__", &FBM_MAX_OCTAVES.to_string())));
+    }
+    emit(owner, g, base, phase, sphere, out, &map, fns, &mut done, &mut stack)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1077,6 +1097,7 @@ fn emit(
     g: &FieldGraph,
     base: usize,
     phase: &str,
+    sphere: Option<&str>,
     node: NodeId,
     map: &BTreeMap<NodeId, usize>,
     fns: &mut Vec<(String, String)>,
@@ -1101,7 +1122,7 @@ fn emit(
     let mut driver: Vec<Option<String>> = Vec::with_capacity(ins.len());
     for (i, _) in ins.iter().enumerate() {
         driver.push(match g.input_of(node, i) {
-            Some(src) => Some(emit(owner, g, base, phase, src, map, fns, done, stack)?),
+            Some(src) => Some(emit(owner, g, base, phase, sphere, src, map, fns, done, stack)?),
             None => None,
         });
     }
@@ -1124,20 +1145,33 @@ fn emit(
 
     let name = format!("nz{owner}_{node}");
     let mut body = String::new();
-    writeln!(body, "fn {name}(p: vec2f, sd: f32, m: f32) -> f32 {{").unwrap();
+    let vec = if sphere.is_some() { "vec3f" } else { "vec2f" };
+    writeln!(body, "fn {name}(p: {vec}, sd: f32, m: f32) -> f32 {{").unwrap();
+    // What is DRAWN on the picture (a Coord, a Shape, a Roto) stays on the
+    // picture: the flat point this sphere point unwraps to.
+    let flat = match (sphere, f) {
+        (
+            Some(scale),
+            FieldNode::Coord { .. } | FieldNode::Shape { .. } | FieldNode::Spline { .. },
+        ) => {
+            writeln!(body, "    let pf = nzs_flat(p, {scale});").unwrap();
+            "pf"
+        }
+        _ => "p",
+    };
     match f {
         FieldNode::Coord { .. } => {
             writeln!(body, "    let s = max({}, 1e-6);", lit(0)).unwrap();
             writeln!(body, "    let k = {};", lit(1)).unwrap();
-            writeln!(body, "    let c = p - vec2f(0.5);").unwrap();
-            writeln!(body, "    if (k == 1.0) {{ return p.y * s; }}").unwrap();
+            writeln!(body, "    let c = {flat} - vec2f(0.5);").unwrap();
+            writeln!(body, "    if (k == 1.0) {{ return {flat}.y * s; }}").unwrap();
             writeln!(body, "    if (k == 2.0) {{ return length(c) * s; }}").unwrap();
             writeln!(
                 body,
                 "    if (k == 3.0) {{ return atan2(c.y, c.x) / 3.14159265 * s; }}"
             )
             .unwrap();
-            writeln!(body, "    return p.x * s;").unwrap();
+            writeln!(body, "    return {flat}.x * s;").unwrap();
         }
         FieldNode::Const { .. } | FieldNode::Input { .. } => {
             writeln!(body, "    return {};", lit(0)).unwrap();
@@ -1151,30 +1185,49 @@ fn emit(
             writeln!(body, "    let lac = {};", arg(4, "p")).unwrap();
             writeln!(body, "    let gn = {};", arg(5, "p")).unwrap();
             writeln!(body, "    let sdv = {} + sd;", arg(6, "p")).unwrap();
-            // The z axis IS the evolution: the same third dimension the
-            // image-side fBm calls `evolve`.
-            writeln!(
-                body,
-                "    let q = vec3f((p.x + ox) / sx, (p.y + oy) / sy, ({phase}) * P.v[{}u].y);",
-                b + 2
-            )
-            .unwrap();
-            writeln!(
-                body,
-                "    return fbm_core(q, u32(P.v[{}u].w), lac, gn, u32(max(sdv, 0.0)), P.v[{}u].x);",
-                b + 1,
-                b + 2
-            )
-            .unwrap();
+            if sphere.is_some() {
+                // All three axes are the surface's, so the evolution is a
+                // FOURTH. Scale x sizes the features round the axis, scale
+                // y along it.
+                writeln!(
+                    body,
+                    "    return nzs_fbm(vec3f((p.x + ox) / sx, (p.y + oy) / sy, p.z / sx), ({phase}) * P.v[{}u].y, u32(P.v[{}u].w), lac, gn, u32(max(sdv, 0.0)), P.v[{}u].x);",
+                    b + 2,
+                    b + 1,
+                    b + 2
+                )
+                .unwrap();
+            } else {
+                // The z axis IS the evolution: the same third dimension the
+                // image-side fBm calls `evolve`.
+                writeln!(
+                    body,
+                    "    let q = vec3f((p.x + ox) / sx, (p.y + oy) / sy, ({phase}) * P.v[{}u].y);",
+                    b + 2
+                )
+                .unwrap();
+                writeln!(
+                    body,
+                    "    return fbm_core(q, u32(P.v[{}u].w), lac, gn, u32(max(sdv, 0.0)), P.v[{}u].x);",
+                    b + 1,
+                    b + 2
+                )
+                .unwrap();
+            }
         }
         FieldNode::Voronoi { .. } => {
             writeln!(body, "    let sx = max(abs({}), 1e-5);", arg(0, "p")).unwrap();
             writeln!(body, "    let sy = max(abs({}), 1e-5);", arg(1, "p")).unwrap();
             writeln!(body, "    let jit = {};", arg(2, "p")).unwrap();
             writeln!(body, "    let sdv = {} + sd;", arg(3, "p")).unwrap();
+            let (f, q) = if sphere.is_some() {
+                ("nzs_voronoi", "vec3f(p.x / sx, p.y / sy, p.z / sx)")
+            } else {
+                ("nzf_voronoi", "vec2f(p.x / sx, p.y / sy)")
+            };
             writeln!(
                 body,
-                "    return nzf_voronoi(vec2f(p.x / sx, p.y / sy), jit, u32(max(sdv, 0.0)), P.v[{}u].x, ({phase}) * P.v[{}u].y);",
+                "    return {f}({q}, jit, u32(max(sdv, 0.0)), P.v[{}u].x, ({phase}) * P.v[{}u].y);",
                 b + 1,
                 b + 1
             )
@@ -1226,7 +1279,17 @@ fn emit(
                 WarpMode::Offset => {
                     writeln!(body, "    let dx = {};", arg(1, "p")).unwrap();
                     writeln!(body, "    let dy = {};", arg(2, "p")).unwrap();
-                    writeln!(body, "    let q = p + vec2f(dx, dy) * amt;").unwrap();
+                    if sphere.is_some() {
+                        // Two drivers cannot push in three dimensions: the
+                        // third is the first at a moved seed.
+                        let dz = match &driver[1] {
+                            Some(n) => format!("{n}(p, sd + {:.1}, m)", sphere::DZ_SEED),
+                            None => "dx".into(),
+                        };
+                        writeln!(body, "    let q = p + vec3f(dx, dy, {dz}) * amt;").unwrap();
+                    } else {
+                        writeln!(body, "    let q = p + vec2f(dx, dy) * amt;").unwrap();
+                    }
                 }
                 WarpMode::Curl => {
                     // Curl of a scalar potential: (dF/dy, -dF/dx), which is
@@ -1237,15 +1300,30 @@ fn emit(
                         None => lit(ins[1].slot),
                     };
                     writeln!(body, "    let e = 1.0 / 512.0;").unwrap();
-                    writeln!(body, "    let px1 = {};", pot("p + vec2f(e, 0.0)")).unwrap();
-                    writeln!(body, "    let px0 = {};", pot("p - vec2f(e, 0.0)")).unwrap();
-                    writeln!(body, "    let py1 = {};", pot("p + vec2f(0.0, e)")).unwrap();
-                    writeln!(body, "    let py0 = {};", pot("p - vec2f(0.0, e)")).unwrap();
-                    writeln!(
-                        body,
-                        "    let q = p + vec2f((py1 - py0), -(px1 - px0)) / (2.0 * e) * amt;"
-                    )
-                    .unwrap();
+                    if sphere.is_some() {
+                        // The surface curl: the gradient turned a quarter
+                        // round the normal — no axis in it, so no pole.
+                        for (i, ax) in ["e, 0.0, 0.0", "0.0, e, 0.0", "0.0, 0.0, e"].iter().enumerate() {
+                            let hi = pot(&format!("p + vec3f({ax})"));
+                            let lo = pot(&format!("p - vec3f({ax})"));
+                            writeln!(body, "    let g{i} = ({hi} - {lo}) / (2.0 * e);").unwrap();
+                        }
+                        writeln!(
+                            body,
+                            "    let q = p + cross(vec3f(g0, g1, g2), nzs_dir(p)) * amt;"
+                        )
+                        .unwrap();
+                    } else {
+                        writeln!(body, "    let px1 = {};", pot("p + vec2f(e, 0.0)")).unwrap();
+                        writeln!(body, "    let px0 = {};", pot("p - vec2f(e, 0.0)")).unwrap();
+                        writeln!(body, "    let py1 = {};", pot("p + vec2f(0.0, e)")).unwrap();
+                        writeln!(body, "    let py0 = {};", pot("p - vec2f(0.0, e)")).unwrap();
+                        writeln!(
+                            body,
+                            "    let q = p + vec2f((py1 - py0), -(px1 - px0)) / (2.0 * e) * amt;"
+                        )
+                        .unwrap();
+                    }
                 }
             }
             match &driver[0] {
@@ -1266,7 +1344,7 @@ fn emit(
         FieldNode::Spline { .. } => {
             writeln!(
                 body,
-                "    return nzf_spline(p, {b}u, vec2f({}, {}), {});",
+                "    return nzf_spline({flat}, {b}u, vec2f({}, {}), {});",
                 arg(0, "p"),
                 arg(1, "p"),
                 arg(2, "p")
@@ -1276,7 +1354,7 @@ fn emit(
         FieldNode::Shape { .. } => {
             writeln!(
                 body,
-                "    return nzf_shape(p, vec2f({}, {}), vec2f({}, {}), {}, {});",
+                "    return nzf_shape({flat}, vec2f({}, {}), vec2f({}, {}), {}, {});",
                 arg(0, "p"),
                 arg(1, "p"),
                 arg(2, "p"),
@@ -1292,9 +1370,11 @@ fn emit(
         },
         FieldNode::Gradient { axis, .. } => {
             writeln!(body, "    let e = max({}, 1e-4);", lit(0)).unwrap();
-            let d = match axis {
-                Axis::X => "vec2f(e, 0.0)",
-                Axis::Y => "vec2f(0.0, e)",
+            let d = match (axis, sphere.is_some()) {
+                (Axis::X, false) => "vec2f(e, 0.0)",
+                (Axis::Y, false) => "vec2f(0.0, e)",
+                (Axis::X, true) => "vec3f(e, 0.0, 0.0)",
+                (Axis::Y, true) => "vec3f(0.0, e, 0.0)",
             };
             match &driver[0] {
                 Some(src) => {
@@ -1478,11 +1558,25 @@ fn noise3(p: [f32; 3], seed: u32) -> f32 {
 
 /// The octave sum — `fbm_core` in the shader.
 fn fbm_cpu(p: [f32; 3], oct: u32, lacunarity: f32, gain: f32, seed: u32, mode: f32) -> f32 {
+    fbm_sum(oct, lacunarity, gain, seed, mode, |freq, seed| {
+        noise3([p[0] * freq, p[1] * freq, p[2] * freq], seed)
+    })
+}
+
+/// The sum itself, over whatever noise `at(frequency, seed)` answers.
+fn fbm_sum(
+    oct: u32,
+    lacunarity: f32,
+    gain: f32,
+    seed: u32,
+    mode: f32,
+    at: impl Fn(f32, u32) -> f32,
+) -> f32 {
     let oct = oct.clamp(1, FBM_MAX_OCTAVES);
     let (mut amp, mut freq) = (1.0f32, 1.0f32);
     let (mut sum, mut norm, mut norm2) = (0.0f32, 0.0f32, 0.0f32);
     for i in 0..oct {
-        let n = noise3([p[0] * freq, p[1] * freq, p[2] * freq], seed.wrapping_add(i * 8191));
+        let n = at(freq, seed.wrapping_add(i * 8191));
         if mode == 1.0 {
             sum += n.abs() * amp;
         } else if mode == 2.0 {

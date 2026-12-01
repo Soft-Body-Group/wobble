@@ -9,6 +9,7 @@
 pub mod blank;
 pub mod starfield;
 pub mod planet;
+pub mod sphere;
 pub mod plasma;
 pub mod splat;
 pub mod particles;

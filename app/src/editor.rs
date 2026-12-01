@@ -643,6 +643,7 @@ pub fn node_catalog() -> Vec<NodeEntry> {
         e(Source, "Blank", false, |_| NodeKind::Blank(Default::default())),
         e(Source, "Starfield", false, |_| NodeKind::Starfield(Default::default())),
         e(Source, "Planet", false, |_| NodeKind::Planet(Default::default())),
+        e(Source, "Sphere", false, |_| NodeKind::Sphere(Default::default())),
         e(Source, "Plasma", false, |_| NodeKind::Plasma(Default::default())),
         e(Source, "Particles", false, |_| NodeKind::Particles(Default::default())),
         e(Source, "Text", false, |_| NodeKind::Text(Default::default())),
@@ -2090,6 +2091,7 @@ pub fn type_color(kind: &NodeKind) -> Color32 {
         NodeKind::Blank(_) => t::node_blank(),
         NodeKind::Starfield(_) => t::node_starfield(),
         NodeKind::Planet(_) => t::node_planet(),
+        NodeKind::Sphere(_) => t::node_sphere(),
         NodeKind::Plasma(_) => t::node_plasma(),
         NodeKind::Particles(_) | NodeKind::ParticleNode(_) => t::node_particles(),
         NodeKind::GlintKernel(_) => t::node_glint_kernel(),
@@ -2790,6 +2792,7 @@ pub(crate) fn paint_body(
         NodeKind::Starfield(_) => crate::nodes::starfield::glyph(&painter, sp, r, fill, stroke),
         NodeKind::Splat(_) => crate::nodes::splat::glyph(&painter, sp, r, fill, stroke),
         NodeKind::Planet(_) => crate::nodes::planet::glyph(&painter, sp, r, fill, stroke),
+        NodeKind::Sphere(_) => crate::nodes::sphere::glyph(&painter, sp, r, fill, stroke),
         NodeKind::Plasma(_) => crate::nodes::plasma::glyph(&painter, sp, r, fill, stroke),
         NodeKind::Particles(_) | NodeKind::ParticleNode(_) => {
             crate::nodes::particles::glyph(&painter, sp, r, fill, stroke)
