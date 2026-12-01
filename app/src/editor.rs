@@ -3168,6 +3168,9 @@ enum DragKind {
         /// so a snap never accumulates into the drag.
         raw: Vec2,
     },
+    /// Hold `C`: the graph is locked and the node rides its wires
+    /// (`crate::slide`); the state is `slide`.
+    Slide,
     Pan,
     /// A gesture inside a zoomed-in node's inner graph; the state is
     /// `innard_drag`.
@@ -3489,6 +3492,8 @@ pub struct NodeEditor {
     grab_many: Vec<(u64, u32)>,
     /// Hold `.` and press a wire or a dot: the pull setting its tension.
     dot_place: Option<DotPlace>,
+    /// The node being slid along its wires (`DragKind::Slide`).
+    slide: Option<crate::slide::Slide>,
     /// When `.` went down over the graph, while nothing has been pressed
     /// since: let go soon enough it is a TAP, which makes a dot.
     dot_tap: Option<f64>,
@@ -3942,6 +3947,7 @@ impl Default for NodeEditor {
             grab: None,
             grab_many: Vec::new(),
             dot_place: None,
+            slide: None,
             dot_tap: None,
             dot_out: false,
             dot_handles: Vec::new(),
@@ -6280,6 +6286,9 @@ impl NodeEditor {
                         .and_then(|n| crate::breakout::wide_half(&n.kind))
                         .is_some()
                 });
+            let slide_held = !ui.ctx().egui_wants_keyboard_input()
+                && !crate::keymap::capturing()
+                && ui.input(|i| crate::keymap::down(i, crate::keymap::Act::GraphSlide));
             let xf_center = {
                 let mut bb = Rect::NOTHING;
                 for id in &handle_ids {
@@ -6329,6 +6338,46 @@ impl NodeEditor {
             }) {
                 self.innard_drag = Some(d);
                 Some(DragKind::Innard)
+            } else if slide_held && !ctrl {
+                // The graph is locked: the press slides the node under it or
+                // does nothing at all.
+                let on = origin.filter(|_| !overlay && !self.patch_mode && !self.link_mode);
+                self.slide = o_node.zip(on).and_then(|(id, p)| {
+                    crate::slide::Slide::begin(
+                        graph,
+                        id,
+                        view.to_graph(p),
+                        R,
+                        |n| graph.node(n).is_some_and(|k| !hidden(&n, k)),
+                        |dst, input, src, out| {
+                            let o = out as usize;
+                            let from = output_rest_of(&graph.nodes, src, o, dz(src));
+                            let to = rest_of(graph, &mask_dirs, dst, input, dp(dst), ds(dst));
+                            wire_path(
+                                view.to_screen(from),
+                                view.to_screen(to),
+                                zoom_now,
+                                tan(src),
+                                tan(dst),
+                                side_of(graph, dst, input),
+                                ortho,
+                            )
+                            .points(24)
+                            .into_iter()
+                            .map(|q| view.to_graph(q))
+                            .collect()
+                        },
+                        |src, out| {
+                            let from = output_rest_of(&graph.nodes, src, out as usize, dz(src));
+                            vec![from, from + Vec2::new(0.0, 6.0 * R * ds(src))]
+                        },
+                    )
+                });
+                self.slide.as_ref().map(|s| {
+                    *selection = vec![s.node];
+                    self.sel_groups.clear();
+                    DragKind::Slide
+                })
             } else if ctrl {
                 origin.map(|p| DragKind::Slice { last: p, path: vec![p] })
             } else if let (true, Some(p)) = (s_drag, origin) {
@@ -6529,6 +6578,7 @@ impl NodeEditor {
         let zoom = self.zoom;
         // A drag the match below replaces (the M-swipe hands it on).
         let mut next_drag: Option<DragKind> = None;
+        let mut end_slide = false;
         match &mut self.drag {
             Some(DragKind::Ctl) if resp.dragged() => {
                 if let (Some(d), Some(p)) = (self.ctl_drag.as_mut(), pointer) {
@@ -6805,6 +6855,16 @@ impl NodeEditor {
                     }
                 }
             }
+            Some(DragKind::Slide) => {
+                let alive = match (self.slide.as_mut(), pointer) {
+                    (Some(s), Some(p)) => s.update(graph, view.to_graph(p), 4.0 / zoom),
+                    (s, _) => s.is_some(),
+                };
+                if !alive {
+                    self.slide = None;
+                    end_slide = true;
+                }
+            }
             Some(DragKind::Pan) if resp.dragged() => {
                 self.pan += resp.drag_delta();
             }
@@ -7013,6 +7073,9 @@ impl NodeEditor {
         }
         if let Some(d) = next_drag {
             self.drag = Some(d);
+        }
+        if end_slide {
+            self.drag = None;
         }
         if let Some((node, from)) = unplug_layer {
             self.drag = Some(match graph.input_of(node, from) {
@@ -7282,6 +7345,11 @@ impl NodeEditor {
                             };
                             graph.adopt_into_group(gid, &set);
                         }
+                    }
+                }
+                Some(DragKind::Slide) => {
+                    if let Some(s) = self.slide.take() {
+                        s.finish(graph);
                     }
                 }
                 Some(DragKind::AlignSwipe { start, path }) => {
@@ -9273,6 +9341,7 @@ impl NodeEditor {
                 item(km::Act::GraphSwapInputs, "tap: swap inputs · hold + drag: scale spacing"),
                 item(km::Act::GraphFrame, "frame"),
                 item(km::Act::GraphRotate, "hold + drag: rotate"),
+                item(km::Act::GraphSlide, "hold + drag: slide a node along its wires"),
                 item(km::Act::GraphDot, "tap: dot · hold + drag a wire: tension"),
             ];
             let strip = crate::hudkeys::TopStrip::new(&painter, rect, &items);
@@ -10180,7 +10249,18 @@ impl NodeEditor {
         // Teach the align swipe where it would help: dragging several
         // nodes into line by hand, or holding the key with no stroke yet.
         // One line along the bottom of the graph, gone when the drag ends.
+        let slide_key = resp.hovered()
+            && !overlay
+            && !self.patch_mode
+            && !self.link_mode
+            && self.drag.is_none()
+            && !ui.ctx().egui_wants_keyboard_input()
+            && ui.input(|i| {
+                i.modifiers.is_none() && crate::keymap::down(i, crate::keymap::Act::GraphSlide)
+            });
         let align_hint = match &self.drag {
+            Some(DragKind::Slide) => Some("sliding along the wires".into()),
+            None if slide_key => Some("graph locked: drag a node along its wires to reorder".into()),
             Some(DragKind::Node { .. }) if selection.len() >= 2 => Some(format!(
                 "tip: lining them up? hold {} and swipe across the selection",
                 crate::keymap::label(ui.ctx(), crate::keymap::Act::GraphAlign)
@@ -10364,6 +10444,11 @@ impl NodeEditor {
                     if ok { theme::cable() } else { theme::node_label().gamma_multiply(0.6) },
                 );
             }
+        }
+        // Sliding: the wire it is on, and what the held key means.
+        if let Some(s) = &self.slide {
+            let pts: Vec<Pos2> = s.rail().iter().map(|p| view.to_screen(*p)).collect();
+            painter.add(egui::Shape::line(pts, Stroke::new(5.0, theme::cable().gamma_multiply(0.25))));
         }
         // The lines a node drag snapped to.
         if matches!(self.drag, Some(DragKind::Node { .. })) {
@@ -13528,6 +13613,49 @@ mod ortho_hit_tests {
             assert_eq!(rig.ed.test_search_open(), !onto_input);
             let now = rig.to_screen(rig.g.node(dot).unwrap().pos);
             assert!(now.distance(bead) < 1.0, "the handle must not move the dot");
+        }
+    }
+
+    /// Hold C and drag: the node keeps to the wires and changes places in
+    /// the chain while the rest stay put; a press off a node does nothing.
+    #[test]
+    fn c_held_slides_a_node_along_its_wires() {
+        let none = egui::Modifiers::default();
+        for ortho in [true, false] {
+            let mut rig = Rig::new(ortho);
+            let last = rig.g.add(NodeKind::Gamma(Default::default()), Pos2::new(320.0, 300.0));
+            rig.g.connect(last, 0, rig.grade);
+            rig.frames(60, Vec::new(), none);
+            let (read, grade) = (rig.read, rig.grade);
+            let was: Vec<_> = [read, grade].map(|n| rig.g.node(n).unwrap().pos).to_vec();
+            let on_wire = rig.on_the_run();
+            let from = rig.to_screen(rig.g.node(last).unwrap().pos);
+            rig.frames(2, vec![key(egui::Key::C, true), egui::Event::PointerMoved(from)], none);
+            rig.frames(1, vec![button(from, true, none)], none);
+            let mid = rig.to_screen(was[1]);
+            for (a, b) in [(from, mid), (mid, on_wire)] {
+                for k in 1..=10 {
+                    rig.frames(1, vec![egui::Event::PointerMoved(a + (b - a) * (k as f32 / 10.0))], none);
+                }
+            }
+            assert_eq!((rig.g.input_of(last, 0), rig.g.input_of(grade, 0)), (Some(read), Some(last)), "live");
+            rig.frames(1, vec![button(on_wire, false, none)], none);
+            rig.frames(2, Vec::new(), none);
+            assert_eq!((rig.g.input_of(last, 0), rig.g.input_of(grade, 0)), (Some(read), Some(last)));
+            for (n, p) in [read, grade].iter().zip(&was) {
+                assert_eq!(rig.g.node(*n).unwrap().pos, *p, "locked");
+            }
+            // Off any node: no marquee, no wire pulled.
+            let edges = rig.g.edges.clone();
+            let sock = rig.to_screen(rig.ed.stalks[&(read, out_stalk(0))].0) + Vec2::new(0.0, 3.0);
+            rig.frames(2, vec![egui::Event::PointerMoved(sock)], none);
+            rig.frames(1, vec![button(sock, true, none)], none);
+            let far = sock + Vec2::new(-120.0, 80.0);
+            for k in 1..=5 {
+                rig.frames(1, vec![egui::Event::PointerMoved(sock + (far - sock) * (k as f32 / 5.0))], none);
+            }
+            assert!(rig.ed.drag.is_none() && rig.g.edges == edges);
+            rig.frames(1, vec![button(far, false, none), key(egui::Key::C, false)], none);
         }
     }
 

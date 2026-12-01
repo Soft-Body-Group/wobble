@@ -269,6 +269,7 @@ pub enum Act {
     GraphTidy,
     GraphRanges,
     GraphDot,
+    GraphSlide,
     GraphGroup,
     GraphUngroup,
     GraphSubwob,
@@ -959,6 +960,14 @@ pub const DEFS: &[Def] = &[
         Scope::Graph,
         Binding::plain(Key::Period),
         KeyOnly,
+    ),
+    def(
+        Act::GraphSlide,
+        "graph.slide",
+        "hold + drag a node: slide it along its wires, the rest locked (reorder)",
+        Scope::Graph,
+        Binding::plain(Key::C),
+        Exact,
     ),
     def(
         Act::GraphGroup,

@@ -66,6 +66,7 @@ mod tv;
 mod breakout;
 mod patchbay;
 mod regions;
+mod slide;
 mod report;
 mod whatsnew;
 mod rgbslider;
@@ -15596,6 +15597,7 @@ impl Gfx {
                                 (format!("{} / {}", key_of(Act::Undo), key_of(Act::Redo)), "undo / redo (graph + params)"),
                                 (format!("{} / {} / {} / {}", key_of(Act::New), key_of(Act::Open), key_of(Act::Save), key_of(Act::SaveAs)), "new / open / save / save as"),
                                 (format!("{} / {}", key_of(Act::GraphSwapUp), key_of(Act::GraphSwapDown)), "graph: swap node up / down the chain"),
+                                (format!("hold {} + drag a node", key_of(Act::GraphSlide)), "graph: slide it along its wires, reordering; everything else is locked"),
                                 ("drag".into(), "graph: move node / marquee; viewer: select"),
                                 ("middle-drag / alt-drag".into(), "pan — Blender's hands, every canvas (\u{2318}-drag too)"),
                                 ("ctrl+middle / ctrl+alt-drag".into(), "drag-zoom about the press (up or right = in)"),

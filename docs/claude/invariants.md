@@ -724,7 +724,7 @@
 - **Z X C V B N are the sensitivity (drag-rate) row, and act ONLY during a
   value drag.** Held while dragging a slider, field, rgb lane or gizmo they
   scale the throw (`rgbslider::RATE_KEYS`); they consume no press, so any
-  pane may also bind them as ordinary keys (graph Z X B N, viewer B). What
+  pane may also bind them as ordinary keys (graph Z X C B N, viewer B). What
   must not happen is a pane binding one that ALSO drags values, since the
   held key would both act and rescale. App keys: `Q` fullscreens the pane under the
   cursor ALONE (`ViewerMode::FullGraph` / `FullProps` / `Full`; the central

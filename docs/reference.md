@@ -49,6 +49,17 @@ stage.
   swaps a node's inputs, a tap of R still frames. ⌘↑/⌘↓
   swaps the selected node with its parent/child in the chain (1-in-1-out
   connections only), exchanging positions with a short glide animation.
+  **Hold C and drag a node to slide it along the graph**: everything else is
+  locked, the node rides the wires as they are drawn, and it is spliced into
+  whichever one it is on, live, so you reorder a chain by dragging. The gap
+  it left closes behind it, and bringing it back to where it started restores
+  the wiring exactly. At a fork, low on a branch means that branch alone and
+  up by the source means all of them. It also goes below the last node of a
+  chain. Its other wires (a mask, a second input, a matte output, hidden
+  patch wires) stay plugged in, and it will not enter a wire those would
+  turn into a loop, or one carrying another kind of signal. It leaves or
+  joins a backdrop with its new neighbours. One drag is one undo. Loads,
+  converters (an image-to-matte node), harp bars and loop ends do not slide.
   Rewires compile on a worker thread and swap in when ready.
 
 Node set: Load (stored as `Read` in setups and still accepted as `Read` by the API; each owns a sequence-directory path), Transform (affine,

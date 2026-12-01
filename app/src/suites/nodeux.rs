@@ -1063,7 +1063,84 @@ impl Gfx {
                 self.prefs.graph_keys = None;
                 next = 961;
             }
+            // --- hold C: the grade slides up its wires past its parent, live,
+            // nothing else moving, one undo for the drag. From a fresh
+            // graph, so where the stages above left it does not matter. ---
             961 => {
+                mv(raw, self.graph_panel_rect.center());
+                self.egraph = EditorGraph::default_graph("", "", None);
+                self.selected.clear();
+                key(raw, egui::Key::F, Default::default());
+                self.test.rect.max.x = 0.0;
+                next = 962;
+            }
+            962 => {
+                // Framed and at rest: the glide reads the same twice.
+                let y = rect_of(self, gr).map_or(0.0, |r| r.center().y);
+                let still = (y - self.test.rect.max.y).abs() < 0.01;
+                self.test.rect.max.y = y;
+                self.test.rect.max.x = if still { self.test.rect.max.x + 1.0 } else { 0.0 };
+                if self.test.rect.max.x > 20.0 {
+                    next = 963;
+                }
+            }
+            963 => {
+                let (Some(a), Some(b), Some(c)) = (rect_of(self, gr), rect_of(self, tf), rect_of(self, ra)) else {
+                    fail("slide: the chain is not on screen".into())
+                };
+                self.test.rect = egui::Rect::from_min_max(a.center(), b.center() + (c.center() - b.center()) * 0.5);
+                self.test.nodeux = Some((964, frames, self.undo_stack.len() as u64, aux));
+                return;
+            }
+            964 => {
+                raw.events.push(egui::Event::Key {
+                    key: egui::Key::C,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Default::default(),
+                });
+                mv(raw, self.test.rect.min);
+                next = 965;
+            }
+            965 => {
+                btn(raw, self.test.rect.min, true);
+                next = 966;
+            }
+            966..=985 => {
+                let t = (stage - 965) as f32 / 20.0;
+                mv(raw, self.test.rect.min + (self.test.rect.max - self.test.rect.min) * t);
+                next = stage + 1;
+            }
+            986 => {
+                let in_of = |n| self.egraph.input_of(n, 0);
+                if (in_of(gr), in_of(tf)) != (Some(ra), Some(gr)) {
+                    fail(format!("slide: not live: grade <- {:?}, transform <- {:?}", in_of(gr), in_of(tf)));
+                }
+                if self.egraph.input_of(mg, 0) != Some(tf) {
+                    fail("slide: the blend did not heal onto the transform".into());
+                }
+                btn(raw, self.test.rect.max, false);
+                raw.events.push(egui::Event::Key {
+                    key: egui::Key::C,
+                    physical_key: None,
+                    pressed: false,
+                    repeat: false,
+                    modifiers: Default::default(),
+                });
+                next = 987;
+            }
+            987..=989 => next = stage + 1,
+            990 => {
+                if self.undo_stack.len() as u64 != bid + 1 {
+                    fail(format!("slide: {} undo steps for one drag", self.undo_stack.len() as u64 - bid));
+                }
+                if self.undo_stack.last().is_none_or(|g| g.input_of(gr, 0) != Some(tf)) {
+                    fail("slide: undo does not go back to the old order".into());
+                }
+                next = 991;
+            }
+            991 => {
                 println!(
                     "NODEUX TEST PASS: magnet one-port rule, S swap, hold-. dots (tap cuts one, \
                      press+drag pulls tension, click places, drag re-pulls) + elide, \
@@ -1071,7 +1148,8 @@ impl Gfx {
                      N + double-click-the-name rename (Enter commits, Esc cancels), noodle legend words on hover, \
                      shift+Z+X-click solos a node's panel and manipulators in one click, \
                      key strip words come out on hover and go away after, \
-                     the graph's strips answer to its own bar, not the viewer's hud keys"
+                     the graph's strips answer to its own bar, not the viewer's hud keys, \
+                     held C slides a node along its wires (live, one undo)"
                 );
                 std::process::exit(0);
             }
