@@ -10720,6 +10720,16 @@ impl NodeEditor {
                     }
                 }
             }
+            // A Blank shows the colour it fills with, as its panel's swatch
+            // does.
+            if let NodeKind::Blank(b) = &n.kind {
+                let [cr, cg, cb, _] = b.color;
+                let spec = crate::pick_spec(graph.working, false);
+                let c = crate::colorpicker::preview([cr, cg, cb], 1.0, &spec);
+                let c = if n.disabled { c.gamma_multiply(0.35) } else { c };
+                let half = if boring() { BORING_HALF * z * sz } else { Vec2::splat(r * 0.9) };
+                crate::nodes::blank::swatch(painter, sp, half, half.y, c);
+            }
             }
             if let Some((prov, rev)) = innards {
                 let frame = crate::innards::frame_for(sp, r);
