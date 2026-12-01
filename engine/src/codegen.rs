@@ -5295,6 +5295,11 @@ mod tests {
         validate_wgsl("diffusionblur::DOWN_WGSL", crate::nodes::diffusionblur::DOWN_WGSL);
         validate_wgsl("diffusionblur::UP_WGSL", crate::nodes::diffusionblur::UP_WGSL);
         validate_wgsl("diffusionblur::COMP_WGSL", crate::nodes::diffusionblur::COMP_WGSL);
+        validate_wgsl("diffuse::COMP_XY_WGSL", crate::nodes::diffuse::COMP_XY_WGSL);
+        validate_wgsl("glow::COMP_XY_WGSL", crate::nodes::glow::COMP_XY_WGSL);
+        validate_wgsl("xypyramid::DOWN_WGSL", crate::nodes::xypyramid::DOWN_WGSL);
+        validate_wgsl("xypyramid::UP_WGSL", crate::nodes::xypyramid::UP_WGSL);
+        validate_wgsl("blur::REDUCE_WGSL", crate::nodes::blur::REDUCE_WGSL);
         validate_wgsl("blur::WGSL", crate::nodes::blur::WGSL);
         validate_wgsl("dilate::WGSL", crate::nodes::dilate::WGSL);
     }

@@ -9,7 +9,7 @@
 use crate::codegen::Emit;
 use crate::cost::Speed;
 use crate::nodes::stage::{Bind, Dispatch, Pass, StageCx, StageDef, StageProgram, TexSpec, Wired};
-use crate::nodes::NodeDef;
+use crate::nodes::{xypyramid, NodeDef};
 
 /// How the glow is combined with the image it was made from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -41,6 +41,13 @@ pub struct GlowParams {
     /// Halo radius in output pixels. Selects how far up the pyramid the
     /// weights reach; it is NOT a tap count, so it is very nearly free.
     pub size: f32,
+    /// Halo radius down the picture, read only with `xy`.
+    #[cfg_attr(feature = "serde", serde(default = "default_size_y"))]
+    pub size_y: f32,
+    /// Separate sizes across (`size`) and down (`size_y`). STRUCTURAL: it
+    /// picks the chain, and off it is the plain pyramid.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub xy: bool,
     /// Weight ratio between one octave and the next. 0.5 = each octave half
     /// the last (tight core, quick falloff); 1.0 = every octave equal
     /// (a very wide, soft veil). This is the shape control.
@@ -57,10 +64,17 @@ pub struct GlowParams {
     pub mode: GlowMode,
 }
 
+#[cfg(feature = "serde")]
+fn default_size_y() -> f32 {
+    GlowParams::default().size_y
+}
+
 impl Default for GlowParams {
     fn default() -> Self {
         Self {
             size: 60.0,
+            size_y: 60.0,
+            xy: false,
             falloff: 0.7,
             threshold: 1.0,
             knee: 0.5,
@@ -189,9 +203,11 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
 }
 "#;
 
-/// The glow over the original: add, screen, or the glow alone.
-pub const COMP_WGSL: &str = r#"
-struct GC { intensity: f32, mode: f32, _p0: f32, _p1: f32, tint: vec4f }
+/// The glow over the original: add, screen, or the glow alone. `halo_uv`
+/// is where the glow is read.
+macro_rules! comp_body {
+    () => {
+        r#"
 @group(0) @binding(0) var<uniform> P: GC;
 @group(0) @binding(1) var samp: sampler;
 @group(0) @binding(2) var orig: texture_2d<f32>;
@@ -203,7 +219,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     let dims = textureDimensions(dst);
     if (gid.x >= dims.x || gid.y >= dims.y) { return; }
     let base = textureLoad(orig, gid.xy, 0);
-    let uv = (vec2f(gid.xy) + 0.5) / vec2f(dims);
+    let uv = halo_uv(vec2f(gid.xy) + 0.5, vec2f(dims));
     let g = max(textureSampleLevel(glow, samp, uv, 0.0).rgb, vec3f(0.0))
         * P.intensity * P.tint.rgb;
     var rgb = base.rgb + g;
@@ -217,7 +233,22 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     }
     textureStore(dst, gid.xy, vec4f(rgb, base.a));
 }
-"#;
+"#
+    };
+}
+
+pub const COMP_WGSL: &str = concat!(
+    "struct GC { intensity: f32, mode: f32, _p0: f32, _p1: f32, tint: vec4f }\n",
+    xypyramid::halo_plain!(),
+    comp_body!()
+);
+
+/// [`COMP_WGSL`] over a halo with a size per axis.
+pub const COMP_XY_WGSL: &str = concat!(
+    "struct GC { intensity: f32, mode: f32, _p0: f32, _p1: f32, tint: vec4f, map: vec4f }\n",
+    xypyramid::halo_xy!("glow"),
+    comp_body!()
+);
 
 impl NodeDef for GlowParams {
     const NAME: &'static str = "Glow";
@@ -227,10 +258,10 @@ impl NodeDef for GlowParams {
     /// Every param lives in the pyramid's own uniforms.
     const VEC4_SLOTS: usize = 0;
 
-    /// Constant: every glow param is a uniform; the chain's shape depends
-    /// on the canvas alone.
+    /// `xy` picks the chain; every other param is a uniform, and the
+    /// chain's length depends on the canvas alone.
     fn topo_tag(&self) -> u64 {
-        22
+        22 | (self.xy as u64) << 32
     }
 
     fn pack(&self, _: &mut [f32]) {}
@@ -247,6 +278,25 @@ impl StageDef for GlowParams {
         let mip = |i: usize| format!("mip{i}");
         let up = |i: usize| format!("up{i}");
         let mut textures = vec![TexSpec::full("b")];
+        let comp = |wgsl: &'static str, uniform_floats: usize| Pass {
+            label: "glow-comp",
+            wgsl,
+            binds: vec![
+                Bind::Uniform,
+                Bind::Sampler,
+                Bind::Tex("a".into()),
+                Bind::Tex(up(0)),
+                Bind::Storage("b".into()),
+            ],
+            dispatch: Dispatch::Pixels("b".into()),
+            uniform_floats,
+        };
+        if self.xy {
+            textures.extend(xypyramid::textures(canvas, n));
+            let mut passes = xypyramid::passes("a", n, "glow-down", "glow-up");
+            passes.push(comp(COMP_XY_WGSL, 12));
+            return StageProgram { textures, passes, result: "b".into() };
+        }
         for i in 0..n {
             textures.push(TexSpec::level(&mip(i), i as u32 + 1));
             textures.push(TexSpec::level(&up(i), i as u32 + 1));
@@ -282,32 +332,30 @@ impl StageDef for GlowParams {
                 uniform_floats: 4,
             });
         }
-        passes.push(Pass {
-            label: "glow-comp",
-            wgsl: COMP_WGSL,
-            binds: vec![
-                Bind::Uniform,
-                Bind::Sampler,
-                Bind::Tex("a".into()),
-                Bind::Tex(up(0)),
-                Bind::Storage("b".into()),
-            ],
-            dispatch: Dispatch::Pixels("b".into()),
-            uniform_floats: 8,
-        });
+        passes.push(comp(COMP_WGSL, 8));
         StageProgram { textures, passes, result: "b".into() }
     }
 
     fn uniforms(&self, pass: usize, cx: &StageCx) -> Vec<f32> {
         let n = levels(cx.canvas.0, cx.canvas.1);
+        // Sizes are pixels: scale with the proxy.
+        let size = self.size * cx.proxy_scale;
+        let grids = self.xy.then(|| xypyramid::Grids::new(cx.canvas, size, self.size_y * cx.proxy_scale, n));
         if pass < n {
             // Only the first downsample thresholds; after that the chain is
             // filtering an already-keyed image.
+            if let Some(g) = &grids {
+                let mode = if pass == 0 { 2.0 } else { 3.0 };
+                return g.down(pass, cx.canvas, [self.threshold, self.knee.max(0.0), mode, 0.0]);
+            }
             let pre = (pass == 0) as u32 as f32;
             vec![self.threshold, self.knee.max(0.0), pre, 0.0]
         } else if pass < 2 * n {
             let i = 2 * n - 1 - pass;
-            let w = weights(self.size, self.falloff, n);
+            let w = weights(grids.as_ref().map_or(size, |g| g.size), self.falloff, n);
+            if let Some(g) = &grids {
+                return g.up(i, w[i]);
+            }
             let has_upper = (i + 1 < n) as u32 as f32;
             vec![w[i], has_upper, 0.0, 0.0]
         } else {
@@ -316,7 +364,9 @@ impl StageDef for GlowParams {
                 GlowMode::Screen => 1.0,
                 GlowMode::Only => 2.0,
             };
-            vec![self.intensity, mode, 0.0, 0.0, self.tint[0], self.tint[1], self.tint[2], 1.0]
+            let mut v = vec![self.intensity, mode, 0.0, 0.0, self.tint[0], self.tint[1], self.tint[2], 1.0];
+            v.extend(grids.iter().flat_map(|g| g.comp()));
+            v
         }
     }
 

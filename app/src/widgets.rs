@@ -1173,6 +1173,32 @@ fn end_row(
     crate::chanexpr::editor_ui(ui, cx.node, chans, rect);
 }
 
+/// A pyramid's size: one row, or one per axis with `xy` on. Turning it on
+/// starts the second axis where the first is, so nothing jumps.
+pub fn size_rows(
+    ui: &mut egui::Ui,
+    cx: &mut RowCtx,
+    x: &mut f32,
+    y: &mut f32,
+    xy: &mut bool,
+    (lo, hi): (f32, f32),
+    chans: [Channel; 2],
+) -> Option<HudSlider> {
+    let mut out;
+    if *xy {
+        out = slider(ui, cx, "size x", x, 0.0, hi, &chans[..1]);
+        if let Some(h) = slider(ui, cx, "size y", y, 0.0, hi, &chans[1..]) {
+            out = Some(h);
+        }
+    } else {
+        out = slider(ui, cx, "size", x, lo, hi, &chans[..1]);
+    }
+    if ui.checkbox(xy, "separate x / y size").changed() && *xy {
+        *y = *x;
+    }
+    out
+}
+
 /// Bounded scalar: label + slider + key dot. Returns a HUD spawn when the
 /// row is ctrl-dragged toward the viewer.
 pub fn slider(

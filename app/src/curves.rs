@@ -573,7 +573,7 @@ pub(crate) fn ch_label(ch: Channel) -> std::borrow::Cow<'static, str> {
         SliceMagentaCenter | SliceMagentaHue | SliceMagentaSat | SliceMagentaDensity |
         SliceSat | SliceDensity | SliceSatDepth | SliceDenDepth |
         SliceSatBalance => unreachable!(),
-        GlowSize | GlowFalloff | GlowThreshold | GlowKnee | GlowIntensity | GlowTintR | GlowTintG
+        GlowSize | GlowSizeY | GlowFalloff | GlowThreshold | GlowKnee | GlowIntensity | GlowTintR | GlowTintG
         | GlowTintB => unreachable!(),
         GodraysX | GodraysY | GodraysLength | GodraysFalloff | GodraysThreshold | GodraysKnee
         | GodraysIntensity | GodraysTintR | GodraysTintG | GodraysTintB => unreachable!(),
@@ -588,7 +588,7 @@ pub(crate) fn ch_label(ch: Channel) -> std::borrow::Cow<'static, str> {
         BokehKernelBlades | BokehKernelRoundness | BokehKernelRotation | BokehKernelRadius
         | BokehKernelSoftness | BokehKernelCatseye | BokehKernelCatseyeAngle | BokehKernelRing
         | BokehKernelFringe | BokehKernelSqueeze | BokehKernelIntensity => unreachable!(),
-        DiffuseSize | DiffuseFalloff | DiffuseAmount | DiffuseHaze | DiffuseMistR | DiffuseMistG
+        DiffuseSize | DiffuseSizeY | DiffuseFalloff | DiffuseAmount | DiffuseHaze | DiffuseMistR | DiffuseMistG
         | DiffuseMistB | DiffuseNear | DiffuseFar => unreachable!(),
         BlendGainA => "gain +",
         BlendGainB => "gain −",

@@ -230,7 +230,8 @@ fn unwired_modulate_costs_nothing() {
         let off = def.program((W, H), Wired(&on)).passes;
         on[node.mod_input().unwrap()] = true;
         let wired = def.program((W, H), Wired(&on)).passes;
-        for (a, b) in off.iter().zip(&wired) {
+            // A Blur's reductions never see the matte: the same either way.
+            for (a, b) in off.iter().zip(&wired).filter(|(a, _)| !a.label.contains("reduce")) {
             assert!(a.binds.len() + 1 == b.binds.len(), "{}: unwired pass binds the matte", node.name());
             assert!(a.wgsl != b.wgsl, "{}: one module for both paths", node.name());
         }

@@ -97,6 +97,11 @@ add / screen / glow-only. Every one of them is a uniform — the pass chain's
 shape depends only on canvas size, so no glow edit ever recompiles, and the
 mask input crossfades like Blur's.
 
+**Separate x / y size** (Glow and Diffuse) gives the halo a size across and a
+size down, 0 to a streak. It is a switch, because it runs its own pyramid
+whose levels shrink each axis at its own rate and needs several times the
+memory; with it off the node is the plain pyramid.
+
 ### Glint
 
 Star streaks off the highlights. `threshold`/`knee` key what shines (the

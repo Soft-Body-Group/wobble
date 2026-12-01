@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 
 pub const CHANNELS: &[Channel] = &[
     Channel::DiffuseSize,
+    Channel::DiffuseSizeY,
     Channel::DiffuseFalloff,
     Channel::DiffuseAmount,
     Channel::DiffuseHaze,
@@ -28,6 +29,7 @@ pub fn get(p: &DiffuseParams, ch: Channel) -> Option<f32> {
     use Channel::*;
     Some(match ch {
         DiffuseSize => p.size,
+        DiffuseSizeY => p.size_y,
         DiffuseFalloff => p.falloff,
         DiffuseAmount => p.amount,
         DiffuseHaze => p.haze,
@@ -44,6 +46,7 @@ pub fn set(p: &mut DiffuseParams, ch: Channel, v: f32) {
     use Channel::*;
     match ch {
         DiffuseSize => p.size = v,
+        DiffuseSizeY => p.size_y = v,
         DiffuseFalloff => p.falloff = v,
         DiffuseAmount => p.amount = v,
         DiffuseHaze => p.haze = v,
@@ -60,6 +63,7 @@ pub fn label(ch: Channel) -> Option<&'static str> {
     use Channel::*;
     Some(match ch {
         DiffuseSize => "diffuse size",
+        DiffuseSizeY => "diffuse size.y",
         DiffuseFalloff => "diffuse falloff",
         DiffuseAmount => "diffuse amount",
         DiffuseHaze => "diffuse haze",
@@ -84,9 +88,8 @@ pub fn panel(
     depth: bool,
 ) -> Option<HudSlider> {
     use Channel::*;
-    let mut h = None;
+    let mut h = widgets::size_rows(ui, rcx, &mut p.size, &mut p.size_y, &mut p.xy, (1.0, 512.0), [DiffuseSize, DiffuseSizeY]);
     for got in [
-        widgets::slider(ui, rcx, "size", &mut p.size, 1.0, 512.0, &[DiffuseSize]),
         widgets::slider(ui, rcx, "falloff", &mut p.falloff, 0.0, 1.0, &[DiffuseFalloff]),
         widgets::slider(ui, rcx, "amount", &mut p.amount, 0.0, 1.0, &[DiffuseAmount]),
         widgets::slider(ui, rcx, "haze", &mut p.haze, 0.0, 1.0, &[DiffuseHaze]),

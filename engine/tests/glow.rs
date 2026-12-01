@@ -132,6 +132,8 @@ fn glow_spreads_far_and_respects_threshold() {
 
     let base = GlowParams {
         size: 120.0,
+        size_y: 120.0,
+        xy: false,
         falloff: 0.7,
         threshold: 1.0,
         knee: 0.5,
@@ -187,4 +189,70 @@ fn glow_spreads_far_and_respects_threshold() {
         add[far][0]
     );
     assert!((add[far][3] - 1.0).abs() < 0.01, "alpha must be the original's");
+}
+
+/// How far from the core, along each axis, the glow has fallen to `f` of it.
+fn reach(o: &[[f32; 4]], f: f32) -> (usize, usize) {
+    let at = |x: usize, y: usize| o[y * W as usize + x][0];
+    let core = at(128, 128);
+    let walk = |d: &dyn Fn(usize) -> f32| (0..120).find(|i| d(*i) < core * f).unwrap_or(120);
+    (walk(&|i| at(128 + i, 128)), walk(&|i| at(128, 128 + i)))
+}
+
+#[test]
+fn separate_sizes_stretch_the_halo() {
+    let Some(ctx) = ctx() else { return };
+    let mut comp = Compositor::new(ctx.device.clone(), ctx.queue.clone(), 1);
+    upload(&ctx, &mut comp, &plate());
+    comp.ensure_output(W, H);
+    let of = |size: f32, size_y: f32, xy: bool| GlowParams {
+        size,
+        size_y,
+        xy,
+        falloff: 1.0,
+        threshold: 1.0,
+        mode: GlowMode::Only,
+        ..Default::default()
+    };
+    let mut go = |p| render(&ctx, &mut comp, &glow_graph(p));
+
+    // Equal sizes are the plain glow.
+    let plain = go(of(60.0, 5.0, false));
+    let same = go(of(60.0, 60.0, true));
+    for (a, b) in plain.iter().zip(&same) {
+        assert!((a[0] - b[0]).abs() < 0.02 * plain[128 * W as usize + 128][0], "{} vs {}", a[0], b[0]);
+    }
+
+    let wide = go(of(60.0, 8.0, true));
+    let (x, y) = reach(&wide, 0.05);
+    println!("60 x 8: {x} across, {y} down");
+    assert!(x > 2 * y && y > 2, "60 across, 8 down: {x} x {y}");
+    // The same turned a quarter is the transpose.
+    let tall = go(of(8.0, 60.0, true));
+    for y in 0..H as usize {
+        for x in 0..W as usize {
+            let (a, b) = (wide[y * W as usize + x][0], tall[x * W as usize + y][0]);
+            assert!((a - b).abs() < 2e-3 + 0.01 * a, "not the transpose at {x},{y}: {a} vs {b}");
+        }
+    }
+    // A streak: no size down leaves the rows alone, so above the hot
+    // square there is nothing at all.
+    let streak = go(of(60.0, 0.0, true));
+    let v = |x: usize, y: usize| streak[y * W as usize + x][0];
+    assert!(v(170, 128) > 0.01, "a streak across: {}", v(170, 128));
+    assert!(v(128, 140) < 1e-4 && v(128, 116) < 1e-4, "nothing down: {}", v(128, 140));
+    // Light is kept whatever the shape.
+    let sum = |o: &[[f32; 4]]| o.iter().map(|p| p[0]).sum::<f32>();
+    assert!((sum(&wide) / sum(&plain) - 1.0).abs() < 0.06, "{} vs {}", sum(&wide), sum(&plain));
+    // Every ratio falls smoothly off the core, both ways.
+    for sy in [0.0, 3.0, 11.0, 25.0, 43.0, 59.0] {
+        let o = go(of(60.0, sy, true));
+        let v = |x: usize, y: usize| o[y * W as usize + x][0];
+        for i in 6..100 {
+            let slack = 1e-3 + 0.02 * v(128 + i, 128);
+            assert!(v(129 + i, 128) <= v(128 + i, 128) + slack, "size y {sy}: rises across at {i}");
+            let slack = 1e-3 + 0.02 * v(128, 128 + i);
+            assert!(v(128, 129 + i) <= v(128, 128 + i) + slack, "size y {sy}: rises down at {i}");
+        }
+    }
 }

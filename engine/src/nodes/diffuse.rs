@@ -20,7 +20,7 @@ use crate::codegen::Emit;
 use crate::cost::Speed;
 use crate::nodes::glow::{levels, weights};
 use crate::nodes::stage::{Bind, Dispatch, Pass, StageCx, StageDef, StageProgram, TexSpec, Wired};
-use crate::nodes::NodeDef;
+use crate::nodes::{xypyramid, NodeDef};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -28,6 +28,11 @@ use crate::nodes::NodeDef;
 pub struct DiffuseParams {
     /// Halo radius in output pixels: how far scattered light travels.
     pub size: f32,
+    /// Halo radius down the picture, read only with `xy`.
+    pub size_y: f32,
+    /// Separate sizes across (`size`) and down (`size_y`). STRUCTURAL: it
+    /// picks the chain, and off it is the plain pyramid.
+    pub xy: bool,
     /// Octave-to-octave weight ratio (as on Glow): low is a tight core,
     /// 1 an even veil.
     pub falloff: f32,
@@ -50,9 +55,11 @@ impl Default for DiffuseParams {
     fn default() -> Self {
         Self {
             size: 120.0,
+            size_y: 120.0,
+            xy: false,
             falloff: 0.8,
             amount: 0.5,
-            haze: 0.1,
+            haze: 0.0,
             mist: [0.5, 0.55, 0.6],
             // A Blender mist pass: 0 at the camera, 1 at the far end.
             near: 0.0,
@@ -209,8 +216,9 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
 
 /// Scatter and veil. `wsrc` is the prep texture (its alpha is this
 /// pixel's weight) or the input itself when nothing weights the effect.
-pub const COMP_WGSL: &str = r#"
-struct DC { amount: f32, haze: f32, weighted: f32, _p: f32, mist: vec4f }
+macro_rules! comp_body {
+    () => {
+        r#"
 @group(0) @binding(0) var<uniform> P: DC;
 @group(0) @binding(1) var samp: sampler;
 @group(0) @binding(2) var orig: texture_2d<f32>;
@@ -225,7 +233,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     let base = textureLoad(orig, gid.xy, 0);
     var f = 1.0;
     if (P.weighted != 0.0) { f = textureLoad(wsrc, gid.xy, 0).a; }
-    let uv = (vec2f(gid.xy) + 0.5) / vec2f(dims);
+    let uv = halo_uv(vec2f(gid.xy) + 0.5, vec2f(dims));
     let d = textureSampleLevel(halo, samp, uv, 0.0);
     // Normalised by the ramp that came through the pyramid with it: the
     // light that reached here from the far part of the neighbourhood only.
@@ -234,7 +242,22 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     rgb = mix(rgb, P.mist.rgb, clamp(P.haze * f, 0.0, 1.0));
     textureStore(dst, gid.xy, vec4f(rgb, base.a));
 }
-"#;
+"#
+    };
+}
+
+pub const COMP_WGSL: &str = concat!(
+    "struct DC { amount: f32, haze: f32, weighted: f32, _p: f32, mist: vec4f }\n",
+    xypyramid::halo_plain!(),
+    comp_body!()
+);
+
+/// [`COMP_WGSL`] over a halo with a size per axis.
+pub const COMP_XY_WGSL: &str = concat!(
+    "struct DC { amount: f32, haze: f32, weighted: f32, _p: f32, mist: vec4f, map: vec4f }\n",
+    xypyramid::halo_xy!("halo"),
+    comp_body!()
+);
 
 /// The depth port.
 pub const DEPTH_INPUT: usize = 2;
@@ -250,10 +273,10 @@ impl NodeDef for DiffuseParams {
     /// Every param lives in the chain's own uniforms.
     const VEC4_SLOTS: usize = 0;
 
-    /// Constant: every param is a uniform. Wiring the depth port changes
-    /// the chain, but wiring is topology already.
+    /// `xy` picks the chain; every other param is a uniform. Wiring the
+    /// depth port changes the chain too, but wiring is topology already.
     fn topo_tag(&self) -> u64 {
-        31
+        31 | (self.xy as u64) << 32
     }
 
     fn pack(&self, _: &mut [f32]) {}
@@ -284,7 +307,10 @@ impl StageDef for DiffuseParams {
         if prep {
             textures.push(TexSpec::full("s"));
         }
-        for i in 0..n {
+        if self.xy {
+            textures.extend(xypyramid::textures(canvas, n));
+        }
+        for i in 0..if self.xy { 0 } else { n } {
             textures.push(TexSpec::level(&mip(i), i as u32 + 1));
             textures.push(TexSpec::level(&up(i), i as u32 + 1));
         }
@@ -311,7 +337,13 @@ impl StageDef for DiffuseParams {
                 uniform_floats: if depth { 4 } else { 0 },
             });
         }
-        for i in 0..n {
+        let plain = if self.xy {
+            passes.extend(xypyramid::passes(src, n, "diffuse-down", "diffuse-up"));
+            0
+        } else {
+            n
+        };
+        for i in 0..plain {
             let from = if i == 0 { src.to_string() } else { mip(i - 1) };
             passes.push(Pass {
                 label: "diffuse-down",
@@ -321,7 +353,7 @@ impl StageDef for DiffuseParams {
                 uniform_floats: 4,
             });
         }
-        for i in (0..n).rev() {
+        for i in (0..plain).rev() {
             let upper = if i + 1 < n { up(i + 1) } else { mip(i) };
             passes.push(Pass {
                 label: "diffuse-up",
@@ -339,7 +371,7 @@ impl StageDef for DiffuseParams {
         }
         passes.push(Pass {
             label: "diffuse-comp",
-            wgsl: COMP_WGSL,
+            wgsl: if self.xy { COMP_XY_WGSL } else { COMP_WGSL },
             binds: vec![
                 Bind::Uniform,
                 Bind::Sampler,
@@ -349,7 +381,7 @@ impl StageDef for DiffuseParams {
                 Bind::Storage("b".into()),
             ],
             dispatch: Dispatch::Pixels("b".into()),
-            uniform_floats: 8,
+            uniform_floats: if self.xy { 12 } else { 8 },
         });
         StageProgram { textures, passes, result: "b".into() }
     }
@@ -368,17 +400,28 @@ impl StageDef for DiffuseParams {
             }
             i -= 1;
         }
+        let size = self.size * cx.proxy_scale;
+        let grids = self.xy.then(|| xypyramid::Grids::new(cx.canvas, size, self.size_y * cx.proxy_scale, n));
         if i < n {
             // Without a weight the first level reads the input itself,
             // whose alpha is not one: read it as 1.
-            vec![flag(i == 0 && !prep), 0.0, 0.0, 0.0]
+            let opaque = flag(i == 0 && !prep);
+            match &grids {
+                Some(g) => g.down(i, cx.canvas, [0.0, 0.0, opaque, 0.0]),
+                None => vec![opaque, 0.0, 0.0, 0.0],
+            }
         } else if i < 2 * n {
             let l = 2 * n - 1 - i;
-            let w = weights(self.size * cx.proxy_scale, self.falloff, n);
-            vec![w[l], flag(l + 1 < n), 0.0, 0.0]
+            let w = weights(grids.as_ref().map_or(size, |g| g.size), self.falloff, n);
+            match &grids {
+                Some(g) => g.up(l, w[l]),
+                None => vec![w[l], flag(l + 1 < n), 0.0, 0.0],
+            }
         } else {
             let m = self.mist;
-            vec![self.amount, self.haze, flag(prep), 0.0, m[0], m[1], m[2], 1.0]
+            let mut v = vec![self.amount, self.haze, flag(prep), 0.0, m[0], m[1], m[2], 1.0];
+            v.extend(grids.iter().flat_map(|g| g.comp()));
+            v
         }
     }
 
@@ -411,7 +454,7 @@ mod tests {
 
     #[test]
     fn uniform_spans_match_the_passes() {
-        let p = DiffuseParams::default();
+        for p in [false, true].map(|xy| DiffuseParams { xy, ..Default::default() }) {
         for wired in [[true, false, false, false], [true, false, true, false], [true, false, false, true], [true, false, true, true]] {
             let prog = p.program((300, 200), Wired(&wired));
             let cx = StageCx {
@@ -429,6 +472,7 @@ mod tests {
                 }
                 assert_eq!(p.uniforms(i, &cx).len(), pass.uniform_floats, "pass {i} {}", pass.label);
             }
+        }
         }
     }
 }

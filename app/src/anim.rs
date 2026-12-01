@@ -223,6 +223,7 @@ pub enum Channel {
     BlendMix,
     MatteMix,
     GlowSize,
+    GlowSizeY,
     GlowFalloff,
     GlowThreshold,
     GlowKnee,
@@ -294,6 +295,7 @@ pub enum Channel {
     BokehKernelIntensity,
     /// Diffuse: the scatter, the veil, the mist, the depth ramp.
     DiffuseSize,
+    DiffuseSizeY,
     DiffuseFalloff,
     DiffuseAmount,
     DiffuseHaze,

@@ -232,3 +232,31 @@ fn modulate_scales_the_effect_by_hand() {
     assert!((at(&out, 60, 128) - 20.0).abs() < 0.1, "matte 0: untouched");
     assert!(at(&out, 200, 128) < 10.0, "matte 1: diffused");
 }
+
+#[test]
+fn separate_sizes_stretch_the_halo() {
+    let Some(ctx) = ctx() else { return };
+    let mut comp = Compositor::new(ctx.device.clone(), ctx.queue.clone(), 2);
+    comp.ensure_output(W, H);
+    upload(&ctx, &mut comp, 0, &plate(&[(128, 128)]));
+    let p = DiffuseParams { size_y: 4.0, xy: true, ..diffuse(0.8, 0.0) };
+    let out = render(&ctx, &mut comp, &graph_of(p, false));
+    let (x, y) = (at(&out, 158, 128), at(&out, 128, 158));
+    assert!(x > 2.0 * y.max(0.1) - 0.05, "reaches across, not down: {x} vs {y}");
+    // Equal sizes are the plain one, with a depth ramp too (which leans on
+    // the pyramid's alpha).
+    upload(&ctx, &mut comp, 1, &split_depth());
+    for depth in [false, true] {
+        let a = render(&ctx, &mut comp, &graph_of(diffuse(0.8, 0.0), depth));
+        let p = DiffuseParams { size_y: 40.0, xy: true, ..diffuse(0.8, 0.0) };
+        let b = render(&ctx, &mut comp, &graph_of(p, depth));
+        for (a, b) in a.iter().zip(&b) {
+            assert!((a[0] - b[0]).abs() < 0.25, "depth {depth}: {} vs {}", a[0], b[0]);
+        }
+    }
+}
+
+#[test]
+fn a_new_node_lays_no_veil() {
+    assert_eq!(DiffuseParams::default().haze, 0.0);
+}

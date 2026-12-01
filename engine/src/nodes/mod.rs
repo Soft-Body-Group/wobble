@@ -55,6 +55,7 @@ pub mod glint;
 pub mod diffuse;
 pub mod diffusionblur;
 pub mod glow;
+pub mod xypyramid;
 pub mod godrays;
 pub mod lensflare;
 pub mod lightleak;
@@ -129,6 +130,7 @@ pub trait NodeDef {
 /// one-channel texture (`stage::one_channel`).
 pub fn builtin_one_channel_wgsl() -> Vec<&'static str> {
     vec![
+        blur::ONE_REDUCE_WGSL,
         blur::ONE_WGSL,
         blur::ONE_MOD_WGSL,
         dilate::ONE_WGSL,
@@ -144,6 +146,7 @@ pub fn builtin_one_channel_wgsl() -> Vec<&'static str> {
 
 pub fn builtin_pass_wgsl() -> Vec<&'static str> {
     vec![
+        blur::REDUCE_WGSL,
         blur::WGSL,
         blur::MOD_WGSL,
         dilate::WGSL,
@@ -166,6 +169,9 @@ pub fn builtin_pass_wgsl() -> Vec<&'static str> {
         glow::DOWN_WGSL,
         glow::UP_WGSL,
         glow::COMP_WGSL,
+        glow::COMP_XY_WGSL,
+        xypyramid::DOWN_WGSL,
+        xypyramid::UP_WGSL,
         contrast::DOWN_WGSL,
         contrast::FINAL_WGSL,
         godrays::EXTRACT_WGSL,
@@ -189,6 +195,7 @@ pub fn builtin_pass_wgsl() -> Vec<&'static str> {
         diffuse::DOWN_WGSL,
         diffuse::UP_WGSL,
         diffuse::COMP_WGSL,
+        diffuse::COMP_XY_WGSL,
         diffusionblur::DOWN_WGSL,
         diffusionblur::UP_WGSL,
         diffusionblur::COMP_WGSL,

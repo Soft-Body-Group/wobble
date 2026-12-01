@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 
 pub const CHANNELS: &[Channel] = &[
     Channel::GlowSize,
+    Channel::GlowSizeY,
     Channel::GlowFalloff,
     Channel::GlowThreshold,
     Channel::GlowKnee,
@@ -27,6 +28,7 @@ pub fn get(p: &GlowParams, ch: Channel) -> Option<f32> {
     use Channel::*;
     Some(match ch {
         GlowSize => p.size,
+        GlowSizeY => p.size_y,
         GlowFalloff => p.falloff,
         GlowThreshold => p.threshold,
         GlowKnee => p.knee,
@@ -42,6 +44,7 @@ pub fn set(p: &mut GlowParams, ch: Channel, v: f32) {
     use Channel::*;
     match ch {
         GlowSize => p.size = v,
+        GlowSizeY => p.size_y = v,
         GlowFalloff => p.falloff = v,
         GlowThreshold => p.threshold = v,
         GlowKnee => p.knee = v,
@@ -57,6 +60,7 @@ pub fn label(ch: Channel) -> Option<&'static str> {
     use Channel::*;
     Some(match ch {
         GlowSize => "glow size",
+        GlowSizeY => "glow size.y",
         GlowFalloff => "glow falloff",
         GlowThreshold => "glow threshold",
         GlowKnee => "glow knee",
@@ -78,9 +82,8 @@ pub fn panel(
     ungang: &mut BTreeSet<String>,
 ) -> Option<HudSlider> {
     use Channel::*;
-    let mut h = None;
+    let mut h = widgets::size_rows(ui, rcx, &mut p.size, &mut p.size_y, &mut p.xy, (1.0, 512.0), [GlowSize, GlowSizeY]);
     for got in [
-        widgets::slider(ui, rcx, "size", &mut p.size, 1.0, 512.0, &[GlowSize]),
         widgets::slider(ui, rcx, "falloff", &mut p.falloff, 0.0, 1.0, &[GlowFalloff]),
         widgets::slider(ui, rcx, "threshold", &mut p.threshold, 0.0, 8.0, &[GlowThreshold]),
         widgets::slider(ui, rcx, "knee", &mut p.knee, 0.0, 2.0, &[GlowKnee]),
