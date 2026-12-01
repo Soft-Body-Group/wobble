@@ -11,8 +11,10 @@
 //!   RMB/Esc cancels
 //! - A selects all, alt+A none, ctrl+I inverts, X/Delete deletes,
 //!   ⌘C/⌘V copies keys and pastes them at the playhead
-//! - the ruler scrubs; wheel zooms time, trackpad/ctrl/shift-wheel pan,
-//!   MMB (alt+LMB) pans, R/Home frames
+//! - the ruler scrubs; time zooms and frames as in the curve editor: wheel,
+//!   pinch, and the dolly (ctrl+MMB, ctrl+alt+LMB, alt/cmd+RMB, about the
+//!   press); MMB / alt+LMB and trackpad pan; R, Home or a double-click
+//!   frames all, F the selection
 //!
 //! A key that lands on another key of the same channel REPLACES it, as in
 //! Blender. Locked channels are drawn in the lock colour and take no edits.
@@ -37,6 +39,9 @@ const RULER_H: f32 = 20.0;
 const LIST_W: f32 = 190.0;
 /// Horizontal pick radius for a diamond, in points.
 const HIT: f32 = 6.0;
+/// Points per frame, zoomed all the way out / in (the curve editor's limits).
+const MIN_SCALE: f32 = 0.02;
+const MAX_SCALE: f32 = 400.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RowKind {
@@ -58,6 +63,8 @@ struct Row {
 /// ends it.
 enum Op {
     Pan,
+    /// Drag-zoom in time about the press.
+    Dolly { anchor_x: f32 },
     Scrub,
     Marquee { start: Pos2 },
     Move { snapshot: Snapshot, grabbed: Vec<(u64, Channel, Key)>, origin_x: f32, dup: bool, modal: bool },
@@ -249,9 +256,30 @@ impl DopeSheet {
         let lo = rows.iter().filter_map(|r| r.frames.first().copied()).reduce(f64::min);
         let hi = rows.iter().filter_map(|r| r.frames.last().copied()).reduce(f64::max);
         let (Some(lo), Some(hi)) = (lo, hi) else { return };
-        let span = (hi - lo).max(10.0) as f32;
-        self.x_scale = (rect.width() * 0.86 / span).clamp(0.05, 200.0);
-        self.x_off = lo as f32 - rect.width() * 0.07 / self.x_scale;
+        self.frame_span(rect, lo as f32, hi as f32);
+    }
+
+    /// Fit time around the selected keys (F).
+    fn frame_selected(&mut self, rect: &Rect) {
+        let fs = || self.selection.iter().map(|(.., f)| id_frame(*f));
+        let (Some(lo), Some(hi)) = (fs().reduce(f64::min), fs().reduce(f64::max)) else { return };
+        self.frame_span(rect, lo as f32, hi as f32);
+    }
+
+    /// The curve editor's time framing: same margins, and the same room
+    /// around a single key.
+    fn frame_span(&mut self, rect: &Rect, lo: f32, hi: f32) {
+        let pad = if hi - lo < 1.0 { 10.0 } else { 0.0 };
+        let (lo, hi) = (lo - pad, hi + pad);
+        self.x_scale = (rect.width() * 0.86 / (hi - lo).max(1.0)).clamp(MIN_SCALE, MAX_SCALE);
+        self.x_off = lo - rect.width() * 0.07 / self.x_scale;
+    }
+
+    /// Zoom time by `z`, the frame under `x` staying put.
+    fn zoom_about(&mut self, rect: &Rect, x: f32, z: f32) {
+        let fr = self.frame_at(rect, x);
+        self.x_scale = (self.x_scale * z).clamp(MIN_SCALE, MAX_SCALE);
+        self.x_off = fr - (x - rect.min.x) / self.x_scale;
     }
 
     /// Keys a row stands for at `frame` (a summary/node row stands for all
@@ -418,7 +446,7 @@ impl DopeSheet {
             ui.separator();
             if ui
                 .add(egui::Button::new(egui::RichText::new("frame").small()))
-                .on_hover_text("frame every key (R / Home)")
+                .on_hover_text("frame every key (R / Home / double-click); F frames the selected ones")
                 .clicked()
             {
                 self.framed = false;
@@ -461,18 +489,17 @@ impl DopeSheet {
             self.y_scroll -= w.pan.y;
             if (w.zoom - 1.0).abs() > 1e-4 {
                 if let Some(c) = pointer {
-                    let fr = self.frame_at(&area, c.x);
-                    self.x_scale = (self.x_scale * w.zoom).clamp(0.05, 200.0);
-                    self.x_off = fr - (c.x - area.min.x) / self.x_scale;
+                    self.zoom_about(&area, c.x, w.zoom);
                 }
             }
         }
         let typing = ui.ctx().egui_wants_keyboard_input() || crate::keymap::capturing();
-        if over
-            && !typing
-            && ui.input(|i| crate::keymap::pressed(i, crate::keymap::Act::CurvesFrame))
-        {
+        let pressed = |a| over && !typing && ui.input(|i| crate::keymap::pressed(i, a));
+        let dbl = resp.double_clicked() && self.op.is_none() && pointer.is_some_and(|p| area.contains(p));
+        if dbl || pressed(crate::keymap::Act::CurvesFrame) {
             self.frame_all(&area, &rows);
+        } else if self.op.is_none() && pressed(crate::keymap::Act::CurvesFrameSelected) {
+            self.frame_selected(&area);
         }
 
         // --- hit testing ---
@@ -588,15 +615,21 @@ impl DopeSheet {
         }
 
         // --- mouse: start a gesture ---
-        if resp.drag_started_by(egui::PointerButton::Middle) && self.op.is_none() {
-            self.op = Some(Op::Pan);
+        // Navigation first (`crate::nav`'s drag table): it outranks keys.
+        for b in [egui::PointerButton::Middle, egui::PointerButton::Primary, egui::PointerButton::Secondary] {
+            if self.op.is_none() && resp.drag_started_by(b) {
+                let at = ui.input(|i| i.pointer.press_origin()).or(pointer);
+                self.op = match crate::nav::drag_nav(b, mods) {
+                    Some(crate::nav::DragNav::Pan) => Some(Op::Pan),
+                    Some(crate::nav::DragNav::Zoom) => at.map(|p| Op::Dolly { anchor_x: p.x }),
+                    None => None,
+                };
+            }
         }
         if resp.drag_started_by(egui::PointerButton::Primary) && self.op.is_none() {
             let origin = ui.input(|i| i.pointer.press_origin()).or(pointer);
             if let Some(p) = origin {
-                self.op = if mods.alt {
-                    Some(Op::Pan) // Blender's emulated MMB
-                } else if ruler.contains(p) {
+                self.op = if ruler.contains(p) {
                     Some(Op::Scrub)
                 } else if list.contains(p) {
                     None
@@ -624,6 +657,13 @@ impl DopeSheet {
                 let d = resp.drag_delta();
                 self.x_off -= d.x / self.x_scale;
                 self.y_scroll -= d.y;
+            }
+            Some(Op::Dolly { anchor_x }) if dragging => {
+                let x = *anchor_x;
+                // Time is the sheet's only axis: the vertical half of the
+                // curve editor's dolly has nothing to stretch.
+                let (z, _) = crate::nav::drag_zoom_xy(resp.drag_delta());
+                self.zoom_about(&area, x, z);
             }
             Some(Op::Scrub) if dragging || resp.drag_started() => {
                 if let Some(p) = pointer {
@@ -995,6 +1035,82 @@ mod tests {
         let clip = vec![(id, Channel::TranslateX, Key::new(0, 9.0))];
         assert!(paste_keys(&mut g, &clip, 50).is_empty());
         assert_eq!(frames(&g, id), vec![0, 10]);
+    }
+
+    /// One frame of the real sheet, so the gesture wiring is what is tested.
+    fn run(ctx: &egui::Context, ds: &mut DopeSheet, g: &mut EditorGraph, t: f64, mods: egui::Modifiers, events: Vec<egui::Event>) {
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900.0, 300.0))),
+            time: Some(t),
+            events: std::iter::once(egui::Event::ModifiersChanged(mods)).chain(events).collect(),
+            ..Default::default()
+        };
+        let mut view = ChannelView::default();
+        let _ = ctx.run_ui(raw, |ui| {
+            ds.ui(ui, g, &mut view, &[], 0);
+        });
+    }
+
+    #[test]
+    fn every_dolly_chord_zooms_time_about_the_press() {
+        use egui::{Event, Modifiers, PointerButton as B};
+        let alt = Modifiers { alt: true, ..Default::default() };
+        let ctrl = Modifiers { ctrl: true, command: true, ..Default::default() };
+        let ctrl_alt = Modifiers { alt: true, ..ctrl };
+        for (b, m) in [(B::Middle, ctrl), (B::Primary, ctrl_alt), (B::Secondary, alt), (B::Secondary, ctrl)] {
+            let (mut g, id) = graph(&[0, 10, 40]);
+            let mut ds = DopeSheet::default();
+            let ctx = egui::Context::default();
+            run(&ctx, &mut ds, &mut g, 0.0, m, vec![]);
+            let a = ds.last_rect;
+            let p = Pos2::new(a.center().x, a.max.y - 20.0);
+            let (f, s) = (ds.frame_at(&a, p.x), ds.x_scale);
+            let press = |pos, pressed| Event::PointerButton { pos, button: b, pressed, modifiers: m };
+            run(&ctx, &mut ds, &mut g, 0.1, m, vec![Event::PointerMoved(p)]);
+            run(&ctx, &mut ds, &mut g, 0.2, m, vec![press(p, true)]);
+            let mut q = p;
+            for i in 0..4 {
+                q.x += 20.0;
+                run(&ctx, &mut ds, &mut g, 0.3 + i as f64 * 0.1, m, vec![Event::PointerMoved(q)]);
+            }
+            run(&ctx, &mut ds, &mut g, 0.9, m, vec![press(q, false)]);
+            assert!(ds.x_scale > s * 1.1, "{b:?} {m:?}: {s} -> {}", ds.x_scale);
+            assert!((ds.frame_at(&a, p.x) - f).abs() < 1e-2, "{b:?}: the pressed frame stays put");
+            assert!(ds.op.is_none());
+            assert_eq!(frames(&g, id), vec![0, 10, 40], "navigation moves no key");
+        }
+    }
+
+    #[test]
+    fn f_frames_the_selection_and_r_or_a_double_click_everything() {
+        use egui::{Event, Modifiers, PointerButton as B};
+        let none = Modifiers::default();
+        let (mut g, id) = graph(&[0, 100, 120, 1000]);
+        let mut ds = DopeSheet::default();
+        let ctx = egui::Context::default();
+        run(&ctx, &mut ds, &mut g, 0.0, none, vec![]);
+        let a = ds.last_rect;
+        let all = ds.x_scale;
+        let p = Pos2::new(a.center().x, a.max.y - 20.0);
+        ds.selection = sel(id, &[100, 120]);
+        run(&ctx, &mut ds, &mut g, 1.0, none, vec![Event::PointerMoved(p)]);
+        let key = |key, pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: none };
+        run(&ctx, &mut ds, &mut g, 1.1, none, vec![key(egui::Key::F, true), key(egui::Key::F, false)]);
+        let near = ds.x_scale;
+        assert!((ds.frame_at(&a, a.center().x) - 110.0).abs() < 0.1);
+        assert!((near - a.width() * 0.86 / 20.0).abs() < 1e-2);
+        run(&ctx, &mut ds, &mut g, 1.2, none, vec![key(egui::Key::R, true), key(egui::Key::R, false)]);
+        assert!((ds.x_scale - all).abs() < 1e-4);
+        ds.frame_span(&a, 100.0, 120.0);
+        for i in 0..4 {
+            let e = Event::PointerButton { pos: p, button: B::Primary, pressed: i % 2 == 0, modifiers: none };
+            run(&ctx, &mut ds, &mut g, 2.0 + i as f64 * 0.05, none, vec![e]);
+        }
+        assert!((ds.x_scale - all).abs() < 1e-4, "a double-click frames everything");
+        // One key gets room around it rather than the deepest zoom.
+        ds.selection = sel(id, &[100]);
+        ds.frame_selected(&a);
+        assert!((ds.x_scale - a.width() * 0.86 / 20.0).abs() < 1e-2);
     }
 
     #[test]
