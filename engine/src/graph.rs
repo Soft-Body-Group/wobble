@@ -5167,6 +5167,11 @@ pub struct SplineParams {
     /// that existed before this is closed, hence the default.
     #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "std::ops::Not::not"))]
     pub open: bool,
+    /// The colour the viewer draws this shape's outline and points in;
+    /// `None` = the node's HUD colour. Presentation only: no pixel reads
+    /// it, and the app's render-cache key leaves it out.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    pub hud_color: Option<[f32; 3]>,
     /// A ROTO CONTAINER's shapes after the first. The fields above are
     /// shape 0 (so a one-shape node is exactly what a Spline always was,
     /// and every setup loads unchanged); these are shapes 1.., and `ops`
@@ -5353,6 +5358,9 @@ pub struct SplineShape {
     /// See [`SplineParams::open`].
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "std::ops::Not::not"))]
     pub open: bool,
+    /// See [`SplineParams::hud_color`].
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub hud_color: Option<[f32; 3]>,
 }
 
 impl Default for SplineShape {
@@ -5369,6 +5377,7 @@ impl Default for SplineShape {
             feather_out: d.feather_out,
             feather_in: d.feather_in,
             open: false,
+            hud_color: None,
         }
     }
 }
@@ -5466,6 +5475,7 @@ impl SplineParams {
                 feather_out: self.feather_out,
                 feather_in: self.feather_in,
                 open: self.open,
+                hud_color: self.hud_color,
             });
         }
         self.more.get(s - 1).cloned()
@@ -5483,6 +5493,7 @@ impl SplineParams {
             self.feather_out = sh.feather_out;
             self.feather_in = sh.feather_in;
             self.open = sh.open;
+            self.hud_color = sh.hud_color;
         } else if let Some(slot) = self.more.get_mut(s - 1) {
             *slot = sh;
         }
@@ -5507,6 +5518,7 @@ impl SplineParams {
             feather_out: sh.feather_out,
             feather_in: sh.feather_in,
             open: sh.open,
+            hud_color: sh.hud_color,
             ..SplineParams::default()
         }
     }
@@ -5529,6 +5541,7 @@ impl SplineParams {
                 feather_out: one.feather_out,
                 feather_in: one.feather_in,
                 open: one.open,
+                hud_color: one.hud_color,
             },
         );
     }
@@ -5788,6 +5801,7 @@ impl Default for SplineParams {
             feather_out: 0.0,
             feather_in: 0.0,
             open: false,
+            hud_color: None,
             more: Vec::new(),
             ops: Vec::new(),
             layout: Vec::new(),
@@ -5906,6 +5920,8 @@ enum SplineRepr {
         #[serde(default)]
         open: bool,
         #[serde(default)]
+        hud_color: Option<[f32; 3]>,
+        #[serde(default)]
         more: Vec<SplineShape>,
         #[serde(default)]
         ops: Vec<RotoOp>,
@@ -5941,6 +5957,7 @@ impl<'de> serde::Deserialize<'de> for SplineParams {
                 feather_out,
                 feather_in,
                 open,
+                hud_color,
                 more,
                 ops,
                 layout,
@@ -5960,6 +5977,7 @@ impl<'de> serde::Deserialize<'de> for SplineParams {
                 feather_out,
                 feather_in,
                 open,
+                hud_color,
                 more,
                 ops,
                 layout,

@@ -76,6 +76,12 @@ impl Gfx {
             let f = [(0.55, 0.3), (0.7, 0.35), (0.6, 0.6)][k];
             egui::pos2(r.min.x + r.width() * f.0, r.min.y + r.height() * f.1)
         };
+        // The fresh roto's four corners.
+        let spot4 = |s: &Self, k: usize| -> egui::Pos2 {
+            let r = s.test.rect;
+            let f = [(0.1, 0.72), (0.4, 0.72), (0.4, 0.92), (0.1, 0.92)][k.min(3)];
+            egui::pos2(r.min.x + r.width() * f.0, r.min.y + r.height() * f.1)
+        };
         let mut next = stage;
         match stage {
             0 if frames >= 6 => {
@@ -170,21 +176,38 @@ impl Gfx {
                     next = 20;
                 }
             }
-            // Pen tool: a PLAIN press while the shape is open adds a point
+            // Pen tool: an S-press while the shape is open adds a point
             // at its end, and the drag that follows (Catmull-Rom) dials
-            // its tension — 40 px of pull is half way to a corner.
+            // its tension — 40 px of pull is half way to a corner. A
+            // PLAIN press first adds nothing (al: a click must not assume
+            // a point).
             20 => {
                 let r = self.test.rect;
                 let p = egui::pos2(r.min.x + r.width() * 0.75, r.min.y + r.height() * 0.55);
+                // Frames 1-12 are the plain click and a pause (so the
+                // pen press is not read as its double click).
                 if frames == 1 {
+                    click(raw, p + egui::vec2(-60.0, 40.0), true);
+                } else if frames == 2 {
+                    click(raw, p + egui::vec2(-60.0, 40.0), false);
+                } else if frames < 12 {
+                } else if frames == 12 {
+                    key(raw, egui::Key::S, true);
+                } else if frames == 13 {
+                    let n = sp(self).and_then(|s| s.more.first().map(|m| m.points.len())).unwrap_or(0);
+                    if n != 3 {
+                        fail(format!("a plain click on an open shape added a point ({n}, wanted 3)"));
+                    }
                     self.test.roto_drag = (p, p + egui::vec2(40.0, 0.0));
                     click(raw, p, true);
-                } else if frames <= 5 {
+                } else if frames <= 17 {
                     let (a, b) = self.test.roto_drag;
-                    raw.events.push(egui::Event::PointerMoved(a + (b - a) * (frames as f32 - 1.0) / 4.0));
-                } else if frames == 6 {
+                    raw.events.push(egui::Event::PointerMoved(a + (b - a) * (frames as f32 - 13.0) / 4.0));
+                } else if frames == 18 {
                     click(raw, self.test.roto_drag.1, false);
-                } else if frames > 9 {
+                } else if frames == 19 {
+                    key(raw, egui::Key::S, false);
+                } else if frames > 21 {
                     let s = sp(self).unwrap_or_default();
                     let m = s.more.first().cloned().unwrap_or_default();
                     let t = m.points.last().map(|q| q.tension).unwrap_or(0.0);
@@ -322,6 +345,10 @@ impl Gfx {
                         pressed: false,
                         modifiers: ctrl,
                     });
+                } else if frames == 7 {
+                    // Let go of ctrl, or every click after this is a
+                    // ctrl-click (the viewer's layer pick).
+                    raw.events.insert(0, egui::Event::ModifiersChanged(egui::Modifiers::NONE));
                 } else if frames > 9 {
                     let s = sp(self).unwrap_or_default();
                     if !s.out_inputs().is_empty() || s.ops.len() != 1 || s.shape_count() != 2 {
@@ -423,12 +450,111 @@ impl Gfx {
                     if g.input_of(sid, engine::roto::CAMERA_INPUT) == Some(cam) {
                         fail("the camera wire reached the engine".into());
                     }
-                    next = 12;
+                    next = 30;
                     self.test.roto_dived = true;
                 }
             }
             12 if !self.test.roto_dived => next = 13,
-            12 => {
+            // A fresh roto: draw four points, close, D-click every one of
+            // them away, switch to Bezier, S-click once — exactly one
+            // point, under the click (al saw old points come back).
+            30 => {
+                if frames == 1 {
+                    let id = self.egraph.add(
+                        NodeKind::Spline(Default::default()),
+                        egui::Pos2::new(900.0, -300.0),
+                    );
+                    self.selected = vec![id];
+                    self.test.roto = Some((30, frames, id));
+                    return;
+                } else {
+                    // Coming out of the dive restores its own pick a frame
+                    // or two late: keep this one until it holds.
+                    self.selected = vec![sid];
+                    self.gizmo_pinned.clear();
+                    // Stage 10's ctrl is still down as far as egui knows.
+                    raw.events.insert(0, egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+                    if frames > 8 {
+                        next = 31;
+                    }
+                }
+            }
+            31 | 33 | 36 => {
+                // One S-click (31, 36) or D-click (33) per pass, at spot k.
+                let n = sp(self).map(|s| s.points.len()).unwrap_or(0);
+                let k = match stage {
+                    31 => n,
+                    33 => n.saturating_sub(1),
+                    _ => 3,
+                };
+                let p = spot4(self, k);
+                let hold = if stage == 33 { egui::Key::D } else { egui::Key::S };
+                if frames == 1 {
+                    key(raw, hold, true);
+                } else if frames == 2 {
+                    click(raw, p, true);
+                } else if frames == 3 {
+                    click(raw, p, false);
+                } else if frames == 4 {
+                    key(raw, hold, false);
+                } else if frames > 6 {
+                    let n = sp(self).map(|s| s.points.len()).unwrap_or(0);
+                    next = match stage {
+                        31 if n < 4 => 0,
+                        31 => 32,
+                        33 if n > 0 => 0,
+                        33 => 34,
+                        _ => 37,
+                    };
+                    if next == 0 {
+                        // Again: the stage restarts its count.
+                        self.test.roto = Some((stage, 0, sid));
+                        return;
+                    }
+                }
+            }
+            // A click on the first point closes it.
+            32 => {
+                let p = spot4(self, 0);
+                if frames == 1 {
+                    click(raw, p, true);
+                } else if frames == 2 {
+                    click(raw, p, false);
+                } else if frames > 5 {
+                    let s = sp(self).unwrap_or_default();
+                    if s.open || s.points.len() != 4 {
+                        fail(format!("fresh roto: open {} with {} points (wanted closed, 4)", s.open, s.points.len()));
+                    }
+                    next = 33;
+                }
+            }
+            34 => {
+                if let Some(NodeKind::Spline(s)) = self.egraph.node_mut(sid).map(|n| &mut n.kind) {
+                    s.mode = engine::graph::SplineMode::Bezier;
+                }
+                if frames > 3 {
+                    next = 36;
+                }
+            }
+            37 => {
+                let s = sp(self).unwrap_or_default();
+                let at = spot4(self, 3);
+                let ok = s.points.len() == 1 && {
+                    let r = self.test.rect;
+                    let q = s.points[0].p;
+                    let scr = egui::pos2(r.min.x + q[0] * r.width(), r.min.y + q[1] * r.height());
+                    (scr - at).length() < 4.0
+                };
+                if !ok {
+                    fail(format!(
+                        "delete all, bezier, S-click: {} points at {:?} (wanted 1 at the click)",
+                        s.points.len(),
+                        s.points.iter().map(|q| q.p).collect::<Vec<_>>()
+                    ));
+                }
+                next = 38;
+            }
+            38 => {
                 println!(
                     "ROTO TEST PASS: zoomed in, + added shape 2 and picked it; S-clicks drew it \
                      with shape 1 untouched, left open; a plain pen press-drag added a point and \
@@ -438,7 +564,8 @@ impl Gfx {
                      op's wire into Out (all three left unconnected); Delete over the node took \
                      the picked op and left the roto; Enter opened it as Splines + Out with the \
                      picked shape selected, an Axis wired in moved both shapes, and back out a \
-                     Camera on its port projected them"
+                     Camera on its port projected them; a fresh roto drawn, D-clicked empty, \
+                     switched to Bezier and S-clicked has exactly the one new point"
                 );
                 std::process::exit(0);
             }

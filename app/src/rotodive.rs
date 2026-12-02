@@ -142,6 +142,7 @@ pub fn from_editor(body: &EditorGraph, host: &SplineParams, anim: &Anim) -> (Spl
                     feather_out: one.feather_out,
                     feather_in: one.feather_in,
                     open: one.open,
+                    hud_color: one.hud_color,
                 };
                 if shapes == 0 {
                     sp.set_shape(0, sh);

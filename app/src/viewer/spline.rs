@@ -161,6 +161,20 @@ impl Gfx {
                     (hd, hd_inv)
                 }
             };
+            // A shape may pick its own viewer colour (the HUD chip's shape
+            // rows); otherwise it wears the node's.
+            let node_ink = self.hud_ink(node);
+            let shape_ink = |k: usize| -> Option<[f32; 3]> {
+                match self.egraph.node(node).map(|n| &n.kind) {
+                    Some(NodeKind::Spline(a)) => {
+                        a.shape(k).and_then(|x| x.hud_color).map(colorpicker::enc3).or(node_ink)
+                    }
+                    _ => node_ink,
+                }
+            };
+            let my_ink = if is_field { node_ink } else { shape_ink(shape_sel) };
+            let other_inks: Vec<Option<[f32; 3]>> = others.iter().map(|(k, _)| shape_ink(*k)).collect();
+            ink.set_tint(my_ink);
             let before_sp = spw.clone();
             let sp = &mut spw;
             let poly = engine::codegen::spline_polyline(sp, [owf, ydiv]);
@@ -244,7 +258,8 @@ impl Gfx {
             // on (near its outline) is picked instead of the canvas
             // taking the click.
             let mut other_hit: Option<usize> = None;
-            for (k, poly_k) in &others {
+            for ((k, poly_k), oi) in others.iter().zip(&other_inks) {
+                ink.set_tint(*oi);
                 let m = poly_k.len();
                 for i in 0..m {
                     let a = out_scr(poly_k[i].0);
@@ -259,13 +274,29 @@ impl Gfx {
                     }
                 }
             }
+            ink.set_tint(my_ink);
             // Pen-tool drawing: a roto shape with no points, or one not yet
             // closed, takes a plain click as a new point at its end; a click
             // on its first point closes it. Until then it renders no matte.
             let drawing = !is_field && (sp.points.is_empty() || sp.open);
+            let bez_mode = sp.mode == engine::graph::SplineMode::Bezier;
+            // Held keys, all remappable. Adding a point is ALWAYS a held
+            // key, drawing a new shape included: a bare click never
+            // assumes one.
+            let add_held = ui.input(|i| keymap::down(i, keymap::Act::RotoAddPoint));
+            let remove_held = ui.input(|i| keymap::down(i, keymap::Act::RotoRemovePoint));
+            // A navigation hand: alt (pan / zoom) or cmd (pan) held. It
+            // owns the drag, so no point, handle or box takes one — the
+            // widgets go hover-only, and egui hands the press to the
+            // viewer's nav. Ctrl stays the box corner's distort.
+            let alt = ui.input(|i| i.modifiers.alt);
+            let nav_hand = alt || cmd;
+            let grab = |nav: bool| if nav { egui::Sense::hover() } else { egui::Sense::drag() };
+            let add_cap = keymap::binding(keymap::Act::RotoAddPoint).key;
+            let rem_cap = keymap::binding(keymap::Act::RotoRemovePoint).key;
             if group_ui && hud_key_list.is_empty() && drawing {
-                use hudkeys::chord;
-                hud_key_list.push(chord("click", "add point"));
+                use hudkeys::{chord, key};
+                hud_key_list.push(key(add_cap.name(), "click: add point", add_cap));
                 hud_key_list.push(chord("drag", if sp.mode == engine::graph::SplineMode::Bezier {
                     "pull handles"
                 } else {
@@ -277,23 +308,27 @@ impl Gfx {
             }
             if group_ui && hud_key_list.is_empty() {
                 use hudkeys::{chord, key};
-                hud_key_list.push(key("S", "click: add point", egui::Key::S));
-                hud_key_list.push(key("D", "click: remove point", egui::Key::D));
+                hud_key_list.push(key(add_cap.name(), "click: add point", add_cap));
+                hud_key_list.push(key(rem_cap.name(), "click: remove point", rem_cap));
                 hud_key_list.push(key("O", "drag point: feather out", egui::Key::O));
                 hud_key_list.push(key("I", "drag point: feather in", egui::Key::I));
                 if sp.mode == engine::graph::SplineMode::CatmullRom {
                     hud_key_list.push(key("K", "drag point: tension", egui::Key::K));
                 }
+                if bez_mode {
+                    hud_key_list.push(chord("shift", "drag handle: break"));
+                }
                 if !self.spline.sel.is_empty() {
+                    let del = keymap::binding(keymap::Act::RotoDeletePicked).key;
+                    hud_key_list.push(key(del.name(), "delete picked", del));
                     hud_key_list.push(key("E", "scale about click", egui::Key::E));
                     hud_key_list.push(key("R", "rotate: circle the click", egui::Key::R));
                     hud_key_list.push(key("T", "move pick", egui::Key::T));
-                    hud_key_list.push(chord("alt", "drag point: feather"));
                 }
                 if self.spline.sel.len() >= 2 {
                     hud_key_list.push(key("D", "drag centre: pivot", egui::Key::D));
                     hud_key_list.push(chord("ctrl", "drag corner: distort"));
-                    hud_key_list.push(chord("alt", "drag edge: from pivot"));
+                    hud_key_list.push(chord("shift", "drag edge: from pivot"));
                 }
             }
             if group_ui {
@@ -358,7 +393,7 @@ impl Gfx {
                 let banding = nav.dragged_by(egui::PointerButton::Primary)
                     && self.spline.pen.is_none()
                     && !drawing
-                    && !cmd
+                    && !nav_hand
                     && !scrub_held
                     && !temp_live;
                 if banding {
@@ -371,7 +406,7 @@ impl Gfx {
                 if let Some(mq) = self.spline.marquee {
                     ink.rect(mq, 0.0, false, 1.0, 0.5, false);
                     if !banding {
-                        if !ui.input(|i| i.key_down(egui::Key::S)) {
+                        if !add_held {
                             self.spline.sel.clear();
                         }
                         for (i, q) in sp.points.iter().enumerate() {
@@ -494,7 +529,7 @@ impl Gfx {
                 };
                 // Alt anchors the scale at the pivot; without it the
                 // opposite handle stays pinned, Illustrator-style.
-                let about_centre = ui.input(|i| i.modifiers.alt);
+                let about_centre = ui.input(|i| i.modifiers.shift);
                 let ctrl = ui.input(|i| i.modifiers.ctrl);
                 const BOX_HANDLES: [(i8, i8); 8] = [
                     (-1, -1), (0, -1), (1, -1), (1, 0),
@@ -509,7 +544,7 @@ impl Gfx {
                     let rs = ui.interact(
                         egui::Rect::from_center_size(hp, egui::vec2(22.0, 22.0)),
                         ui.id().with(("spline-scale", node, k)),
-                        egui::Sense::drag(),
+                        grab(alt),
                     );
                     ink.rect(
                         egui::Rect::from_center_size(hp, egui::vec2(11.0, 11.0)),
@@ -531,7 +566,7 @@ impl Gfx {
                         _ => None,
                     };
                     if let (Some(ci), true) = (corner, ctrl || self.spline.distort.is_some()) {
-                        if rs.drag_started() && ctrl {
+                        if rs.drag_started_by(egui::PointerButton::Primary) && ctrl {
                             let origin = ui
                                 .input(|i| i.pointer.press_origin())
                                 .or(pointer_pos)
@@ -553,7 +588,7 @@ impl Gfx {
                             .spline.distort
                             .as_ref()
                             .is_some_and(|(_, _, dci, _)| *dci == ci);
-                        if live && rs.dragged() {
+                        if live && rs.dragged_by(egui::PointerButton::Primary) {
                             if let (Some(p), Some((origin, q0, _, start))) =
                                 (pointer_pos, self.spline.distort.clone())
                             {
@@ -580,7 +615,7 @@ impl Gfx {
                             continue;
                         }
                     }
-                    if rs.dragged() && !rs.drag_started() {
+                    if rs.dragged_by(egui::PointerButton::Primary) && !rs.drag_started() {
                         if let Some(p) = pointer_pos {
                             // Scale in the BOX's own square: across a
                             // turned or bent box, "wider" means along
@@ -619,11 +654,11 @@ impl Gfx {
                 let rr = ui.interact(
                     egui::Rect::from_center_size(knob, egui::vec2(22.0, 22.0)),
                     ui.id().with(("spline-rot", node)),
-                    egui::Sense::drag(),
+                    grab(alt),
                 );
                 ink.seg(top, knob, 1.0, 0.5, false);
                 ink.circle_stroke(knob, 6.0, 1.6, 1.0, rr.hovered());
-                if rr.dragged() && !rr.drag_started() {
+                if rr.dragged_by(egui::PointerButton::Primary) && !rr.drag_started() {
                     if let Some(p) = pointer_pos {
                         let prev = p - widgets::rated_delta(ui, &rr);
                         let o = pv;
@@ -649,11 +684,11 @@ impl Gfx {
                 let rt = ui.interact(
                     egui::Rect::from_center_size(ppts, egui::vec2(26.0, 26.0)),
                     ui.id().with(("spline-move", node)),
-                    egui::Sense::drag(),
+                    grab(alt),
                 );
                 ink.circle_stroke(ppts, 10.0, 1.6, 0.9, rt.hovered());
                 let mut pivot_moved = false;
-                if rt.dragged() && !rt.drag_started() {
+                if rt.dragged_by(egui::PointerButton::Primary) && !rt.drag_started() {
                     if let Some(p) = pointer_pos {
                         let d = from_screen(p)
                             - from_screen(p - widgets::rated_delta(ui, &rt));
@@ -674,8 +709,8 @@ impl Gfx {
             }
 
             // S-press lays points down: near the outline it splits that
-            // segment, anywhere else it appends. While the shape is being
-            // drawn a plain press does too, always at the end. The point
+            // segment, anywhere else it appends (always at the end while
+            // the shape is being drawn). A plain press never adds one. The point
             // lands on the PRESS, so the drag that follows (pen tool) pulls
             // its handles out (Bezier) or dials its tension (Catmull-Rom).
             // A plain click on empty canvas otherwise clears the pick — it
@@ -694,13 +729,12 @@ impl Gfx {
             // Asked BEFORE anything below adds a point under the cursor.
             let press_near = press.is_some_and(near_pt_at);
             let click_near = pointer_pos.is_some_and(near_pt_at);
-            if let Some(p) = press.filter(|p| rect.contains(*p) && !cmd && !scrub_held && !temp_live) {
-                let shift = ui.input(|i| i.key_down(egui::Key::S));
+            if let Some(p) = press.filter(|p| rect.contains(*p) && !nav_hand && !scrub_held && !temp_live) {
                 let first_hit = sp.points.first().is_some_and(|q| (to_scr(q.p) - p).length() < 12.0);
                 if drawing && sp.open && sp.points.len() >= 3 && first_hit {
                     // Back on the first point: the shape closes.
                     sp.open = false;
-                } else if (shift || drawing) && !press_near {
+                } else if add_held && !press_near {
                     let mut seg: Option<(f32, usize)> = None;
                     if poly.len() > 1 && !drawing {
                         // Open: the last leg (last point back to the
@@ -759,7 +793,7 @@ impl Gfx {
             }
             if ui.input(|i| i.pointer.primary_clicked()) && struct_edit.is_none() {
                 if pointer_pos.is_some_and(|p| rect.contains(p)) {
-                    let shift = ui.input(|i| i.key_down(egui::Key::S));
+                    let shift = add_held;
                     let near_pt = click_near;
                     if let (false, false, false, Some(k)) = (shift, drawing, near_pt, other_hit) {
                         // Another shape of the container: pick it.
@@ -803,7 +837,9 @@ impl Gfx {
             }
 
             let n_pts = sp.points.len();
-            let mut remove: Option<usize> = None;
+            // Points to drop this frame: a remove-click, or the pick on
+            // Delete / the HUD's button.
+            let mut remove: Vec<usize> = Vec::new();
             let bezier = sp.mode == engine::graph::SplineMode::Bezier;
             for i in 0..n_pts {
                 let pt = sp.points[i];
@@ -820,11 +856,11 @@ impl Gfx {
                         let hres = ui.interact(
                             egui::Rect::from_center_size(hpos, egui::vec2(14.0, 14.0)),
                             ui.id().with(("spline-h", node, i, hi)),
-                            egui::Sense::drag(),
+                            grab(nav_hand),
                         );
                         ink.seg(hp, hpos, 0.9, 0.5, false);
                         ink.circle_stroke(hpos, 3.5, 1.2, 0.9, hres.hovered());
-                        if hres.dragged() && !hres.drag_started() {
+                        if hres.dragged_by(egui::PointerButton::Primary) && !hres.drag_started() {
                             if let Some(p) = pointer_pos {
                                 let d = from_screen(p)
                                     - from_screen(p - widgets::rated_delta(ui, &hres));
@@ -832,7 +868,7 @@ impl Gfx {
                                 if hi {
                                     sp.points[i].h_out[0] += dx;
                                     sp.points[i].h_out[1] += dy;
-                                    if !ui.input(|inp| inp.modifiers.alt) {
+                                    if !ui.input(|inp| inp.modifiers.shift) {
                                         // Mirror for a smooth join.
                                         sp.points[i].h_in = [
                                             -sp.points[i].h_out[0],
@@ -842,7 +878,7 @@ impl Gfx {
                                 } else {
                                     sp.points[i].h_in[0] += dx;
                                     sp.points[i].h_in[1] += dy;
-                                    if !ui.input(|inp| inp.modifiers.alt) {
+                                    if !ui.input(|inp| inp.modifiers.shift) {
                                         sp.points[i].h_out = [
                                             -sp.points[i].h_in[0],
                                             -sp.points[i].h_in[1],
@@ -856,7 +892,7 @@ impl Gfx {
                 let hr = ui.interact(
                     egui::Rect::from_center_size(hp, egui::vec2(18.0, 18.0)),
                     ui.id().with(("spline-pt", node, i)),
-                    egui::Sense::click_and_drag(),
+                    if nav_hand { egui::Sense::hover() } else { egui::Sense::click_and_drag() },
                 );
                 let picked = group_ui && self.spline.sel.contains(&i);
                 ink.circle_fill(hp, if picked { 5.0 } else { 4.0 }, 1.0, hr.hovered());
@@ -865,12 +901,12 @@ impl Gfx {
                 }
                 // D-click removes the point (ctrl/cmd-click are the
                 // viewer's layer pick now).
-                if hr.clicked() && ui.input(|inp| inp.key_down(egui::Key::D)) {
-                    remove = Some(i);
+                if hr.clicked() && remove_held {
+                    remove.push(i);
                 } else if hr.clicked() && group_ui && !temp_live {
                     // S toggles the point in the pick; a plain click
                     // makes it the whole pick.
-                    if ui.input(|inp| inp.key_down(egui::Key::S)) {
+                    if add_held {
                         if !self.spline.sel.remove(&i) {
                             self.spline.sel.insert(i);
                         }
@@ -879,7 +915,7 @@ impl Gfx {
                         self.spline.sel.insert(i);
                     }
                 }
-                if hr.drag_started() && !temp_live {
+                if hr.drag_started_by(egui::PointerButton::Primary) && !temp_live {
                     // Grabbing a point outside the pick makes it the
                     // pick: a drag moves what is under the cursor.
                     if group_ui && !self.spline.sel.contains(&i) {
@@ -916,7 +952,7 @@ impl Gfx {
                             .collect(),
                     ));
                 }
-                if hr.dragged() {
+                if hr.dragged_by(egui::PointerButton::Primary) {
                     if let (Some(p), Some((origin, start))) =
                         (pointer_pos, self.spline.drag.clone())
                     {
@@ -948,14 +984,6 @@ impl Gfx {
                                 sp.points[*k].feather = f;
                                 sp.points[*k].bias = b0 + s * (f - f0);
                             }
-                        } else if ui.input(|inp| inp.modifiers.alt) {
-                            // Alt-drag: feather, for the whole pick.
-                            // Right/up softens.
-                            let d = p - origin;
-                            let dv = (d.x - d.y) * 0.5;
-                            for (k, _, f0, _) in &start {
-                                sp.points[*k].feather = (f0 + dv).clamp(0.0, 500.0);
-                            }
                         } else {
                             let d_out = from_screen(p) - from_screen(origin);
                             for (k, p0, _, _) in &start {
@@ -965,7 +993,7 @@ impl Gfx {
                         }
                     }
                 }
-                if hr.drag_stopped() {
+                if hr.drag_stopped_by(egui::PointerButton::Primary) {
                     self.spline.drag = None;
                 }
             }
@@ -1025,16 +1053,38 @@ impl Gfx {
                     .collect();
                 self.spline.box_ = Some((node, sel.clone(), q, now));
             }
-            if let Some(i) = remove {
-                sp.points.remove(i);
-                struct_edit = Some(SplineEdit::Removed(i, n_pts));
+            if group_ui && !temp_live && self.spline.drag.is_none() {
+                let del_key = self.spline.delete_req == Some(node)
+                    || (pointer_pos.is_some_and(|p| rect.contains(p))
+                        && ui.input(|i| keymap::pressed(i, keymap::Act::RotoDeletePicked)));
+                if del_key {
+                    remove.extend(self.spline.sel.iter().copied());
+                }
+            }
+            if self.spline.delete_req == Some(node) {
+                self.spline.delete_req = None;
+            }
+            // Highest index first, so each removal leaves the indices
+            // still to go where they were.
+            remove.sort_unstable();
+            remove.dedup();
+            let mut removals: Vec<SplineEdit> = Vec::new();
+            if struct_edit.is_none() {
+                for i in remove.into_iter().rev() {
+                    if i < sp.points.len() {
+                        let was = sp.points.len();
+                        sp.points.remove(i);
+                        removals.push(SplineEdit::Removed(i, was));
+                    }
+                }
             }
             // The pick is by index, so a structural edit has to slide
             // it exactly like the curves; and the count it was made
             // against moves with it.
+            let edits: Vec<SplineEdit> = struct_edit.into_iter().chain(removals).collect();
             if group_ui {
-                if let Some(e) = struct_edit {
-                    remap_spline_sel(&mut self.spline.sel, e);
+                for e in &edits {
+                    remap_spline_sel(&mut self.spline.sel, *e);
                 }
                 self.spline.sel_n = spw.points.len();
             }
@@ -1122,19 +1172,18 @@ impl Gfx {
                         let mut auth_kind = NodeKind::Spline(auth);
                         anim::in_shape(anim, shape_sel, |anim| {
                             if structural {
-                                match struct_edit {
-                                    Some(SplineEdit::Inserted(at)) => {
-                                        anim::spline_point_inserted(
+                                for e in &edits {
+                                    match *e {
+                                        SplineEdit::Inserted(at) => anim::spline_point_inserted(
                                             anim,
                                             &spw.points,
                                             at,
                                             cur_t,
-                                        )
+                                        ),
+                                        SplineEdit::Removed(at, was) => {
+                                            anim::spline_point_removed(anim, at, was)
+                                        }
                                     }
-                                    Some(SplineEdit::Removed(at, was)) => {
-                                        anim::spline_point_removed(anim, at, was)
-                                    }
-                                    None => {}
                                 }
                             } else {
                                 let before = NodeKind::Spline(before_sp);

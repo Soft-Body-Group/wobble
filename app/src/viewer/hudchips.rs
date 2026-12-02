@@ -42,6 +42,30 @@ impl Gfx {
                 // (node, colour): a chip's swatch picked (Some) or cleared
                 // (None) that node's HUD colour.
                 let mut set_ink: Option<(u64, Option<[f32; 3]>)> = None;
+                // (node, shape, colour): a roto shape row's swatch.
+                let mut set_shape_ink: Option<(u64, usize, Option<[f32; 3]>)> = None;
+                let mut pick_shape: Option<(u64, usize)> = None;
+                let mut delete_pts: Option<u64> = None;
+                // What the roto rows need, read before the chips borrow.
+                let ctx = ui.ctx().clone();
+                let roto_rows = |id: u64| -> Vec<(usize, Option<[f32; 3]>, bool)> {
+                    match self.egraph.node(id).map(|n| &n.kind) {
+                        Some(NodeKind::Spline(sp)) if sp.shape_count() > 1 => {
+                            let sel = innards::selected(&ctx, id, sp.shape_count());
+                            (0..sp.shape_count())
+                                .map(|k| (k, sp.shape(k).and_then(|x| x.hud_color), k == sel))
+                                .collect()
+                        }
+                        _ => Vec::new(),
+                    }
+                };
+                let picked_pts = |id: u64| -> usize {
+                    let is_roto = matches!(
+                        self.egraph.node(id).map(|n| &n.kind),
+                        Some(NodeKind::Spline(_) | NodeKind::Field(engine::field::FieldNode::Spline { .. }))
+                    );
+                    if is_roto && self.spline.sel_node == Some(id) { self.spline.sel.len() } else { 0 }
+                };
                 ui.scope_builder(
                     egui::UiBuilder::new().layer_id(gizmo_layer).max_rect(strip),
                     |ui| {
@@ -170,6 +194,65 @@ impl Gfx {
                             if let Some(c) = pick {
                                 set_ink = Some((*id, c));
                             }
+                            // A roto: one row per shape, each with its own
+                            // colour (falling back to the node's), the name
+                            // picking it for editing.
+                            let node_c = n.hud_color;
+                            let base = editor::type_color(&n.kind);
+                            for (k, c, on) in roto_rows(*id) {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(12.0);
+                                    ui.spacing_mut().item_spacing.x = 3.0;
+                                    let mut v = match c.or(node_c) {
+                                        Some(c) => [c[0], c[1], c[2], 1.0],
+                                        None => {
+                                            let [r, g, b, _] = base.to_srgba_unmultiplied();
+                                            let d = |x: u8| colorpicker::dec1(x as f32 / 255.0);
+                                            [d(r), d(g), d(b), 1.0]
+                                        }
+                                    };
+                                    let spec = colorpicker::PickSpec::rgb()
+                                        .with_input(widgets::sens_factor, widgets::claim_sens);
+                                    let r = colorpicker::button_sized(
+                                        ui,
+                                        ("hud-shape-ink", *id, k),
+                                        &mut v,
+                                        spec,
+                                        egui::vec2(8.0, 10.0),
+                                        "this shape's colour · right-click: the node's",
+                                        None,
+                                    );
+                                    if r.changed() {
+                                        set_shape_ink = Some((*id, k, Some([v[0], v[1], v[2]])));
+                                    } else if r.secondary_clicked() && c.is_some() {
+                                        set_shape_ink = Some((*id, k, None));
+                                    }
+                                    let txt = egui::RichText::new(format!("shape {}", k + 1)).small();
+                                    let txt = if on { txt.strong() } else { txt.weak() };
+                                    if ui
+                                        .add(egui::Label::new(txt).selectable(false).sense(egui::Sense::click()))
+                                        .on_hover_text("edit this shape")
+                                        .clicked()
+                                    {
+                                        pick_shape = Some((*id, k));
+                                    }
+                                });
+                            }
+                            let np = picked_pts(*id);
+                            if np > 0 {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(12.0);
+                                    let del = keymap::label(ui.ctx(), keymap::Act::RotoDeletePicked);
+                                    let word = if np == 1 { "point" } else { "points" };
+                                    if ui
+                                        .small_button(format!("delete {np} {word}"))
+                                        .on_hover_text(format!("drop the picked points ({del})"))
+                                        .clicked()
+                                    {
+                                        delete_pts = Some(*id);
+                                    }
+                                });
+                            }
                         }
                         for (i, h) in self.huds.iter().enumerate() {
                             let (close, pick) =
@@ -194,6 +277,20 @@ impl Gfx {
                     if let Some(n) = self.egraph.node_mut(id) {
                         n.hud_color = c;
                     }
+                }
+                if let Some((id, k, c)) = set_shape_ink {
+                    if let Some(NodeKind::Spline(sp)) = self.egraph.node_mut(id).map(|n| &mut n.kind) {
+                        if let Some(mut sh) = sp.shape(k) {
+                            sh.hud_color = c;
+                            sp.set_shape(k, sh);
+                        }
+                    }
+                }
+                if let Some((id, k)) = pick_shape {
+                    innards::select(ui.ctx(), id, k);
+                }
+                if delete_pts.is_some() {
+                    self.spline.delete_req = delete_pts;
                 }
             }
         }

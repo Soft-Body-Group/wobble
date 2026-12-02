@@ -2704,11 +2704,15 @@ no obvious answer for what it should become.
 
 ## Spline masks
 
-A fresh Spline is EMPTY — click in the viewer to lay control points down.
-Shift-click the outline inserts a point into that segment, right-click
-removes one, drag moves it, and alt-drag sets THAT point's feather (the soft
-edge interpolates along the outline, drawn as an offset ring). Four shapes:
-linear, catmull-rom, bezier (per-point handles, mirrored unless alt) and
+A fresh Spline is EMPTY — hold **S** and click in the viewer to lay control
+points down (a bare click never adds one). S-click on the outline inserts a
+point into that segment, D-click removes one, Delete (or the HUD chip's
+button) drops the picked points, drag moves a point, and O / I-drag set THAT
+point's feather (the soft edge interpolates along the outline, drawn as an
+offset ring). Alt, cmd and the right button never move a point: they are
+the viewer's navigation. A roto's HUD chip lists its shapes, each with its
+own colour. Four shapes:
+linear, catmull-rom, bezier (per-point handles, mirrored unless shift) and
 b-spline; switching is a uniform write, never a recompile. Points, handles
 and per-point feather all keyframe (channels `SplinePtX/Y/F`).
 

@@ -59,4 +59,8 @@ pub(crate) struct SplineUiState {
     /// the press). While the button is held the drag pulls its handles
     /// (Bezier) or sets its tension (Catmull-Rom).
     pub(crate) pen: Option<(u64, usize, usize, egui::Pos2)>,
+    /// The HUD chip's "delete points" button, for this node: the gizmo
+    /// drops the pick on its next pass (through the same write-back as a
+    /// D-click, so curves slide with the points).
+    pub(crate) delete_req: Option<u64>,
 }

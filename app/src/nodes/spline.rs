@@ -397,7 +397,7 @@ pub(crate) fn panel(
         );
         ui.weak(
             "drag bg = marquee · S-click = extend · \
-             alt-drag = feather",
+             O / I-drag = feather · Delete = drop the pick",
         );
         ui.weak(
             "the shape transform moves the WHOLE shape — key it, \

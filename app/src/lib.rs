@@ -6854,6 +6854,7 @@ fn build_gfx_with(window: Arc<Window>, ctx: GpuContext, opts: &Options) -> anyho
             sel_shape: 0,
             marquee: None,
             pen: None,
+            delete_req: None,
         },
         pin: state::PinState {
             sel: None,
@@ -11296,6 +11297,15 @@ impl Gfx {
                     track: Default::default(),
                     ..p.clone()
                 }))
+            }
+            // A shape's viewer colour paints no pixel.
+            NodeKind::Spline(p)
+                if p.hud_color.is_some() || p.more.iter().any(|m| m.hud_color.is_some()) =>
+            {
+                let mut q = p.clone();
+                q.hud_color = None;
+                q.more.iter_mut().for_each(|m| m.hud_color = None);
+                std::borrow::Cow::Owned(NodeKind::Spline(q))
             }
             _ => std::borrow::Cow::Borrowed(kind),
         }
