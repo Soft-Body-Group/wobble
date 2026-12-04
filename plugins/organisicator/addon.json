@@ -8,7 +8,7 @@
   "commands": [
     { "id": "panel", "label": "projects…", "tip": "open the Organisicator panel" },
     { "id": "browse", "label": "load from project…", "tip": "a new Load with footage picked from organisicator's database" },
-    { "id": "save", "label": "save comp to shot", "tip": "save the comp in the picked shot's comp folder, Writes pointed at its renders" },
+    { "id": "save", "label": "save comp to shot", "tip": "save the comp in the picked shot's comp folder, Writes pointed at its renders; a comp already there asks: overwrite or new version" },
     { "id": "version_up", "label": "version up", "tip": "…_v004.wbl -> …_v005.wbl, Writes following" },
     { "id": "route", "label": "renders to shot", "tip": "point every Write at the shot's render folder" },
     { "id": "plates", "label": "add plates", "tip": "a Load for each sequence in the shot's plates folder" }
@@ -34,6 +34,16 @@
         { "kind": "button", "id": "plates", "label": "add plates as Reads" },
         { "kind": "button", "id": "reveal", "label": "reveal shot folder" },
         { "kind": "button", "id": "rescan", "label": "rescan projects" }
+      ]
+    },
+    {
+      "id": "ask",
+      "label": "Save comp",
+      "rows": [
+        { "kind": "text", "id": "q", "text": "" },
+        { "kind": "button", "id": "overwrite", "label": "overwrite" },
+        { "kind": "button", "id": "new_version", "label": "new version" },
+        { "kind": "button", "id": "cancel", "label": "cancel" }
       ]
     },
     {

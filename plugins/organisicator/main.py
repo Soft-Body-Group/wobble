@@ -144,13 +144,21 @@ def save_as(w, path):
     addon.status(f"saved {os.path.basename(path)}" + (f", {n} Write(s) to the shot's renders" if n else "") + told)
 
 
+A = "ask"
+
+
 def save(w, _v=None):
     proj, inst = need_shot(w)
-    # Already in this shot's comp folder: save over it, like ⌘S.
+    # Already a comp of this shot (opened from organisicator, or saved here
+    # before): ask whether to save over it or as its next version.
     setup = w.app_info().get("setup")
     cdir = shots.comp_dir(proj, inst)
     if setup and cdir and os.path.dirname(os.path.abspath(setup)) == os.path.abspath(cdir):
-        return save_as(w, setup)
+        state["asking"] = setup
+        nxt = os.path.basename(shots.version_up(setup))
+        addon.set(A, open=True, q=f"{os.path.basename(setup)} is already saved in {shots.label_of(proj, inst)}.",
+                  overwrite=f"overwrite {os.path.basename(setup)}", new_version=f"new version: {nxt}")
+        return
     path = shots.new_comp_path(proj, inst, state["task"])
     if not path:
         raise RuntimeError(f"{proj.name} has no software/comp folder for {shots.label_of(proj, inst)}")
@@ -162,6 +170,30 @@ def version_up(w, _v=None):
     if not setup:
         return save(w)
     save_as(w, shots.version_up(setup))
+
+
+def ask_overwrite(w, _v=None):
+    path = state.pop("asking", None)
+    addon.set(A, open=False)
+    if path:
+        save_as(w, path)
+
+
+def ask_new_version(w, _v=None):
+    path = state.pop("asking", None)
+    addon.set(A, open=False)
+    if path:
+        save_as(w, shots.version_up(path))
+
+
+def ask_cancel(w, _v=None):
+    state.pop("asking", None)
+    addon.set(A, open=False)
+    addon.status("not saved")
+
+
+for row, fn in [("overwrite", ask_overwrite), ("new_version", ask_new_version), ("cancel", ask_cancel)]:
+    addon.row(A, row)(fn)
 
 
 def open_comp(w, _v=None):
