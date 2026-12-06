@@ -3684,7 +3684,10 @@ pub struct LumaBand {
     /// Let the matte climb past 1: above the bright end of the ramp it
     /// carries on up the ramp's own slope instead of stopping at full
     /// coverage. Never below 0, and the dark end always holds.
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "std::ops::Not::not"))]
+    /// ON by default: in a scene-linear pipeline 1 is not a bright value,
+    /// and a key that tops out there flattens every highlight above it.
+    /// Written only when OFF, so a file that leaves it out is unclamped.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "is_true"))]
     pub unclamped: bool,
     /// What the editor calls this band's output port. Empty = numbered.
     pub name: String,
@@ -3699,10 +3702,15 @@ impl Default for LumaBand {
             points: Vec::new(),
             ends: band_ends(),
             interp: CurveInterp::default(),
-            unclamped: false,
+            unclamped: true,
             name: String::new(),
         }
     }
+}
+
+#[cfg(feature = "serde")]
+fn is_true(b: &bool) -> bool {
+    *b
 }
 
 fn band_ends() -> [f32; 2] {
@@ -3846,7 +3854,7 @@ impl From<LumaKeyCompat> for LumaKeyParams {
                 // A pre-bands file is always the rising ramp.
                 ends: band_ends(),
                 interp: c.interp,
-                unclamped: false,
+                unclamped: true,
                 name: String::new(),
             }],
             ranges: c.ranges,

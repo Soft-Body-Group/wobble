@@ -106,8 +106,9 @@ fn render(ctx: &engine::GpuContext, comp: &mut Compositor, graph: &Graph) -> [f3
     out
 }
 
+/// Clamped, so a band past its top reads 1 (unclamped is the default).
 fn band(lo: f32, hi: f32) -> LumaBand {
-    LumaBand { lo, hi, ..Default::default() }
+    LumaBand { lo, hi, unclamped: false, ..Default::default() }
 }
 
 /// Three bands tiling 0..1, wired to nothing: the view target picks which

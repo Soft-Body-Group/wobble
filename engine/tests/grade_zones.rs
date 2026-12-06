@@ -240,6 +240,11 @@ fn a_zone_acts_only_in_its_band() {
     comp.ensure_output(W, H);
     upload_ramp(&ctx, &mut comp);
     let mut z = GradeZones::default();
+    // Clamped, so the top of the ramp is exactly the zone's own grade
+    // (unclamped, the default, it weighs more than 1 up there).
+    for b in &mut z.key.bands {
+        b.unclamped = false;
+    }
     z.adjust[2].gain = [2.0; 3];
     let a = row(&ctx, &mut comp, &fused(Some(z)));
     let b = row(&ctx, &mut comp, &fused(None));

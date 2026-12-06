@@ -561,8 +561,9 @@
   packed curves, so the editor checks both against `ZONE_PTS` before adding.
   **The luma axis has no ceiling**: `LUMA_SPAN` is only where it starts; a
   key's own `span.1` grows past a dragged top boundary (`CurveCfg::open_end`
-  makes the axis-end point give way). A band's matte holds at 1 unless it is
-  `unclamped`; then the bright end carries on up the ramp, by leaving the
+  makes the axis-end point give way). A band is `unclamped` by default (al: in a
+  scene-linear pipeline 1 is not bright); clamped, its matte holds at 1;
+  unclamped, the bright end carries on up the ramp, by leaving the
   flat end point out of the PACKED curve (`packed_curve`) and raising the
   shader's clamp (`luma_cov`). It is a uniform, the dark end always holds.
   The band editor holds points in order (`CurveCfg::keep_order`): a point

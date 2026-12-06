@@ -273,7 +273,8 @@ fn lumakey_default_is_the_old_smoothstep() {
         g.nodes.insert(
             1,
             NodeKind::LumaKey(LumaKeyParams {
-                bands: vec![LumaBand { lo, hi, ..Default::default() }],
+                // Clamped: unclamped (the default) it climbs on past `hi`.
+                bands: vec![LumaBand { lo, hi, unclamped: false, ..Default::default() }],
                 ranges: None,
             }),
         );
