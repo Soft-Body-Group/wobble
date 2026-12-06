@@ -176,27 +176,19 @@ impl Gfx {
                     next = 20;
                 }
             }
-            // Pen tool: an S-press while the shape is open adds a point
-            // at its end, and the drag that follows (Catmull-Rom) dials
-            // its tension — 40 px of pull is half way to a corner. A
-            // PLAIN press first adds nothing (al: a click must not assume
-            // a point).
+            // Pen tool: once the shape is under way a PLAIN press adds a
+            // point at its end (S only starts a shape), and the drag that
+            // follows (Catmull-Rom) dials its tension — 40 px of pull is
+            // half way to a corner.
             20 => {
                 let r = self.test.rect;
                 let p = egui::pos2(r.min.x + r.width() * 0.75, r.min.y + r.height() * 0.55);
-                // Frames 1-12 are the plain click and a pause (so the
-                // pen press is not read as its double click).
-                if frames == 1 {
-                    click(raw, p + egui::vec2(-60.0, 40.0), true);
-                } else if frames == 2 {
-                    click(raw, p + egui::vec2(-60.0, 40.0), false);
-                } else if frames < 12 {
-                } else if frames == 12 {
-                    key(raw, egui::Key::S, true);
+                // Frames 1-12: a pause, so the S-clicks before are settled.
+                if frames < 13 {
                 } else if frames == 13 {
                     let n = sp(self).and_then(|s| s.more.first().map(|m| m.points.len())).unwrap_or(0);
                     if n != 3 {
-                        fail(format!("a plain click on an open shape added a point ({n}, wanted 3)"));
+                        fail(format!("shape 2 had {n} points before the pen press (wanted 3)"));
                     }
                     self.test.roto_drag = (p, p + egui::vec2(40.0, 0.0));
                     click(raw, p, true);
@@ -205,8 +197,6 @@ impl Gfx {
                     raw.events.push(egui::Event::PointerMoved(a + (b - a) * (frames as f32 - 13.0) / 4.0));
                 } else if frames == 18 {
                     click(raw, self.test.roto_drag.1, false);
-                } else if frames == 19 {
-                    key(raw, egui::Key::S, false);
                 } else if frames > 21 {
                     let s = sp(self).unwrap_or_default();
                     let m = s.more.first().cloned().unwrap_or_default();
@@ -474,7 +464,18 @@ impl Gfx {
                     self.gizmo_pinned.clear();
                     // Stage 10's ctrl is still down as far as egui knows.
                     raw.events.insert(0, egui::Event::ModifiersChanged(egui::Modifiers::NONE));
-                    if frames > 8 {
+                    // A plain click on the empty shape starts nothing: S
+                    // starts a shape.
+                    let p = spot4(self, 0);
+                    if frames == 9 {
+                        click(raw, p, true);
+                    } else if frames == 10 {
+                        click(raw, p, false);
+                    } else if frames > 14 {
+                        let n = sp(self).map(|s| s.points.len()).unwrap_or(0);
+                        if n != 0 {
+                            fail(format!("a plain click on an empty roto added {n} points (S starts a shape)"));
+                        }
                         next = 31;
                     }
                 }

@@ -279,6 +279,10 @@ impl Gfx {
             // closed, takes a plain click as a new point at its end; a click
             // on its first point closes it. Until then it renders no matte.
             let drawing = !is_field && (sp.points.is_empty() || sp.open);
+            // A shape under way (open, its first point down) takes plain
+            // clicks as its next points: S starts a shape, it need not be
+            // held to go on drawing it.
+            let pen_on = drawing && sp.open && !sp.points.is_empty();
             let bez_mode = sp.mode == engine::graph::SplineMode::Bezier;
             // Held keys, all remappable. Adding a point is ALWAYS a held
             // key, drawing a new shape included: a bare click never
@@ -296,7 +300,11 @@ impl Gfx {
             let rem_cap = keymap::binding(keymap::Act::RotoRemovePoint).key;
             if group_ui && hud_key_list.is_empty() && drawing {
                 use hudkeys::{chord, key};
-                hud_key_list.push(key(add_cap.name(), "click: add point", add_cap));
+                if pen_on {
+                    hud_key_list.push(chord("click", "add point"));
+                } else {
+                    hud_key_list.push(key(add_cap.name(), "click: start shape", add_cap));
+                }
                 hud_key_list.push(chord("drag", if sp.mode == engine::graph::SplineMode::Bezier {
                     "pull handles"
                 } else {
@@ -710,7 +718,8 @@ impl Gfx {
 
             // S-press lays points down: near the outline it splits that
             // segment, anywhere else it appends (always at the end while
-            // the shape is being drawn). A plain press never adds one. The point
+            // the shape is being drawn). A plain press adds one only to a
+            // shape already under way (`pen_on`). The point
             // lands on the PRESS, so the drag that follows (pen tool) pulls
             // its handles out (Bezier) or dials its tension (Catmull-Rom).
             // A plain click on empty canvas otherwise clears the pick — it
@@ -734,7 +743,7 @@ impl Gfx {
                 if drawing && sp.open && sp.points.len() >= 3 && first_hit {
                     // Back on the first point: the shape closes.
                     sp.open = false;
-                } else if add_held && !press_near {
+                } else if (add_held || pen_on) && !press_near {
                     let mut seg: Option<(f32, usize)> = None;
                     if poly.len() > 1 && !drawing {
                         // Open: the last leg (last point back to the
