@@ -1047,6 +1047,34 @@ a scene: picture, depth. README has the user story. What must stay true:
 - The properties panels pinned before a Noise dive come back after it
   (`Dive::props`): the body's ids are its own.
 - `SPEED_UNIT` (0.001) is saved per node, so changing it moves no old comp.
+- **A socket index means the same thing in every mode of a node.** A Warp's
+  `amount` is socket 2 in Offset and Curl (Offset appends `y` as 3); a
+  Transform's mode-specific sockets are 3 and 4, each mode keeping its own
+  numbers. Scripts wire by name and THEN flip a mode, so a layout that
+  shifts with the mode silently drops wires. New sockets are APPENDED
+  (fBm's x / y / rotate / erosion / flow, Voronoi's x / y, Math's k).
+- **`FieldGraph::version`** is the socket layout a graph was saved with; a
+  file without one is 0 and `migrate` runs as it loads (`serde(from)` via
+  `FieldGraphWire`). `Default` is always the current version. Bump it and
+  add a step whenever a socket moves.
+- **Per-frame values are packed, not computed in the shader**: a Time
+  node's reading, an Advect's phase and an fBm loop's span come from
+  `field::Frame` (tick, rate, px) in `pack_frame`; the CPU walks take the
+  same `Frame` (`eval_frame`). `eval_cpu` is `Frame::still` (no tick).
+- **fBm never clamps**: `fbm_finish` ends in `fbm_knee` (identity 0.15..0.85,
+  rational roll-off beyond, CPU `field::fbm_knee`). A flat plateau has no
+  gradient, and a curl warp driven by one stops dead.
+- **`FbmMore` runs the extended octave loop (`nzf_fbmx` / `fbmx_cpu`) only
+  when something in it is on**; otherwise the plain `fbm_core` path, which
+  is the image-side fBm bit for bit. Its options are flat-only except the
+  loop. Tiling rounds with `floor(x + 0.5)`: WGSL's `round` is half-to-even.
+- **`FIELD_WGSL` goes into the prelude through `field::field_wgsl()`**, which
+  fills its measured constants (`SIMPLEX_K`, `MEAN_*`, `GABOR_K`).
+- A Noise's coordinates (`NoiseCoords`): a UV map or a position pass on
+  input 1 (the port exists only then). Position compiles the graph in
+  `field::Space::Volume` (3D generators, drawn nodes at x/y, curl in xy);
+  the CPU probe stays flat. The colour ramp (`ramp_on`) is topology, its
+  stops uniforms after the latlong header (`ramp_slot`).
 
 ## Plasma node (`engine/src/nodes/plasma.rs`, `engine/src/plasmagpu.rs`, `app/src/nodes/plasma.rs`)
 
