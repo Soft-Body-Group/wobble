@@ -320,6 +320,7 @@ impl Gfx {
                 hud_key_list.push(key(rem_cap.name(), "click: remove point", rem_cap));
                 hud_key_list.push(key("O", "drag point: feather out", egui::Key::O));
                 hud_key_list.push(key("I", "drag point: feather in", egui::Key::I));
+                hud_key_list.push(key("U", "drag point: feather in + out", egui::Key::U));
                 if sp.mode == engine::graph::SplineMode::CatmullRom {
                     hud_key_list.push(key("K", "drag point: tension", egui::Key::K));
                 }
@@ -329,6 +330,8 @@ impl Gfx {
                 if !self.spline.sel.is_empty() {
                     let del = keymap::binding(keymap::Act::RotoDeletePicked).key;
                     hud_key_list.push(key(del.name(), "delete picked", del));
+                    let sm = keymap::binding(keymap::Act::RotoSmoothCusp).key;
+                    hud_key_list.push(key(sm.name(), "smooth \u{2194} cusp", sm));
                     hud_key_list.push(key("E", "scale about click", egui::Key::E));
                     hud_key_list.push(key("R", "rotate: circle the click", egui::Key::R));
                     hud_key_list.push(key("T", "move pick", egui::Key::T));
@@ -966,7 +969,7 @@ impl Gfx {
                         (pointer_pos, self.spline.drag.clone())
                     {
                         let band_key = ui.input(|inp| {
-                            [egui::Key::O, egui::Key::I]
+                            [egui::Key::U, egui::Key::O, egui::Key::I]
                                 .into_iter()
                                 .find(|k| inp.key_down(*k))
                         });
@@ -987,7 +990,13 @@ impl Gfx {
                             // moves by half of what the width gains.
                             // Image pixels of horizontal travel.
                             let dv = (from_screen(p) - from_screen(origin)).x;
-                            let s = if bk == egui::Key::O { 0.5 } else { -0.5 };
+                            // U: the band grows evenly, in AND out (its
+                            // centre stays where it was).
+                            let s = match bk {
+                                egui::Key::U => 0.0,
+                                egui::Key::O => 0.5,
+                                _ => -0.5,
+                            };
                             for (k, _, f0, b0) in &start {
                                 let f = (f0 + dv).clamp(0.0, 500.0);
                                 sp.points[*k].feather = f;
@@ -1068,6 +1077,15 @@ impl Gfx {
                         && ui.input(|i| keymap::pressed(i, keymap::Act::RotoDeletePicked)));
                 if del_key {
                     remove.extend(self.spline.sel.iter().copied());
+                }
+                // M: the pick smooth <-> cusp. Any cusp in it makes them
+                // all smooth; an all-smooth pick turns to cusps.
+                if pointer_pos.is_some_and(|p| rect.contains(p))
+                    && ui.input(|i| keymap::pressed(i, keymap::Act::RotoSmoothCusp))
+                {
+                    let pick: Vec<usize> =
+                        self.spline.sel.iter().copied().filter(|k| *k < sp.points.len()).collect();
+                    smooth_or_cusp(sp, &pick, owf, ydiv);
                 }
             }
             if self.spline.delete_req == Some(node) {
@@ -1221,4 +1239,64 @@ fn mat3_mul3(a: &[[f32; 3]; 3], b: &[[f32; 3]; 3]) -> [[f32; 3]; 3] {
         }
     }
     m
+}
+
+/// Picked points to smooth, or to cusps. Bezier: a smooth point's handles
+/// lie on one line through it, the direction averaged from both handles
+/// (or, with none, from its neighbours), each keeping its length (a third
+/// of the way to that neighbour when it had none); a cusp has no handles.
+/// Catmull-Rom: tension 0 (smooth) or 1 (corner). Any cusp in the pick
+/// makes it all smooth; an all-smooth pick becomes cusps.
+fn smooth_or_cusp(sp: &mut engine::graph::SplineParams, pick: &[usize], w: f32, h: f32) {
+    use engine::graph::SplineMode;
+    let n = sp.points.len();
+    if pick.is_empty() || n == 0 {
+        return;
+    }
+    // In pixels, so "a line" and "a length" mean what they look like.
+    let px = |v: [f32; 2]| egui::vec2(v[0] * w, v[1] * h);
+    let nrm = |v: egui::Vec2| [v.x / w.max(1e-6), v.y / h.max(1e-6)];
+    let bezier = sp.mode == SplineMode::Bezier;
+    let is_smooth = |q: &engine::graph::SplinePoint| {
+        if bezier {
+            let (a, b) = (px(q.h_in), px(q.h_out));
+            a.length() > 1e-3
+                && b.length() > 1e-3
+                && (a.normalized() + b.normalized()).length() < 0.02
+        } else {
+            q.tension.abs() < 1e-3
+        }
+    };
+    let to_smooth = pick.iter().any(|k| !is_smooth(&sp.points[*k]));
+    for &k in pick {
+        if !bezier {
+            sp.points[k].tension = if to_smooth { 0.0 } else { 1.0 };
+            continue;
+        }
+        if !to_smooth {
+            sp.points[k].h_in = [0.0, 0.0];
+            sp.points[k].h_out = [0.0, 0.0];
+            continue;
+        }
+        let q = sp.points[k];
+        let (hi, ho) = (px(q.h_in), px(q.h_out));
+        let c = px(q.p);
+        let prev = px(sp.points[(k + n - 1) % n].p) - c;
+        let next = px(sp.points[(k + 1) % n].p) - c;
+        // The tangent: out-handle minus in-handle averages both directions;
+        // with neither, the neighbours' chord.
+        let unit = |v: egui::Vec2| if v.length() > 1e-3 { v.normalized() } else { egui::Vec2::ZERO };
+        let mut d = unit(ho) - unit(hi);
+        if d.length() < 1e-3 {
+            d = next - prev;
+        }
+        if d.length() < 1e-6 {
+            continue;
+        }
+        let d = d.normalized();
+        let li = if hi.length() > 1e-3 { hi.length() } else { prev.length() / 3.0 };
+        let lo = if ho.length() > 1e-3 { ho.length() } else { next.length() / 3.0 };
+        sp.points[k].h_in = nrm(-d * li);
+        sp.points[k].h_out = nrm(d * lo);
+    }
 }

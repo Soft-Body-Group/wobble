@@ -2743,8 +2743,9 @@ no obvious answer for what it should become.
 A fresh Spline is EMPTY — hold **S** and click in the viewer to lay control
 points down (a bare click never adds one). S-click on the outline inserts a
 point into that segment, D-click removes one, Delete (or the HUD chip's
-button) drops the picked points, drag moves a point, and O / I-drag set THAT
-point's feather (the soft edge interpolates along the outline, drawn as an
+button) drops the picked points, M turns the picked points smooth (averaged
+tangents) or back to cusps, drag moves a point, and O / I / U-drag set THAT
+point's feather (outward / inward / evenly both ways) (the soft edge interpolates along the outline, drawn as an
 offset ring). Alt, cmd and the right button never move a point: they are
 the viewer's navigation. A roto's HUD chip lists its shapes, each with its
 own colour. Four shapes:
