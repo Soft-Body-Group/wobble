@@ -149,7 +149,7 @@ pub enum Scope {
     Paint,
     /// The properties panels (docked strip or popped out).
     Props,
-    /// The one key after the quick-create chord (ctrl+Tab over the graph):
+    /// The one key after the quick-create chord (shift+Tab over the graph):
     /// a letter that ADDS a node. Its own scope, because these letters are
     /// the graph's letters again (G grade vs G grab) and only ever read
     /// while the mode is armed — see [`quick_pre`].
@@ -315,8 +315,10 @@ pub enum Act {
     BrushUp,
     /// Held: pointer motion sets the brush (Blender's F).
     BrushAdjust,
-    /// Arms quick create: the next key adds the node [`QUICK`] maps it to.
+    /// Arms quick create: the next key adds the node [`quick_map`] gives it.
     GraphQuickCreate,
+    /// Opens quick create's keyboard: every key's node, click one to assign.
+    GraphQuickKeys,
     QuickGrade,
     QuickBlur,
     QuickBlend,
@@ -1354,14 +1356,22 @@ pub const DEFS: &[Def] = &[
         Binding::plain(Key::F),
         KeyOnly,
     ),
-    // ctrl, not ⌘, on every OS (⌘Tab is the Mac's app switcher). Over the
-    // graph only, like the search it sits beside — but in the quick scope
-    // with its letters: the search is any-mods Tab, and would read as a
-    // clash in the graph's.
+    // Over the graph only, like the search it sits beside — but in the
+    // quick scope with its letters: the search is any-mods Tab, and would
+    // read as a clash in the graph's. ctrl, not ⌘, for the keyboard on
+    // every OS (⌘Tab is the Mac's app switcher).
     def(
         Act::GraphQuickCreate,
         "graph.quick_create",
         "quick create: the next key adds a node",
+        Scope::Quick,
+        Binding { key: Key::Tab, mods: Modifiers::SHIFT },
+        Exact,
+    ),
+    def(
+        Act::GraphQuickKeys,
+        "graph.quick_keys",
+        "quick create keys: click a key to pick its node",
         Scope::Quick,
         Binding::ctrl(Key::Tab),
         Exact,
@@ -1453,20 +1463,26 @@ pub fn reset(a: Act) {
 
 pub fn reset_all() {
     OVERRIDES.write().unwrap().clear();
+    QUICK_KEYS.write().unwrap().clear();
 }
 
 pub fn is_overridden(a: Act) -> bool {
     OVERRIDES.read().unwrap().contains_key(def_of(a).id)
 }
 
-/// The overrides as prefs strings, ready to serialize.
+/// The overrides as prefs strings, ready to serialize — quick create's
+/// key map rides along as `quick.key:<key>` ids (see [`QUICK_KEYS`]).
 pub fn overrides() -> BTreeMap<String, String> {
-    OVERRIDES
+    let mut out: BTreeMap<String, String> = OVERRIDES
         .read()
         .unwrap()
         .iter()
         .map(|(id, b)| (id.to_string(), format_binding(*b)))
-        .collect()
+        .collect();
+    for (k, label) in QUICK_KEYS.read().unwrap().iter() {
+        out.insert(format!("{QUICK_KEY_ID}{k}"), label.clone());
+    }
+    out
 }
 
 /// Replace the overrides from prefs strings. An id this build does not
@@ -1475,7 +1491,18 @@ pub fn overrides() -> BTreeMap<String, String> {
 pub fn install(map: &BTreeMap<String, String>) {
     let mut o = OVERRIDES.write().unwrap();
     o.clear();
+    let mut q = QUICK_KEYS.write().unwrap();
+    q.clear();
     for (id, s) in map {
+        if let Some(k) = id.strip_prefix(QUICK_KEY_ID) {
+            match Key::from_name(k) {
+                Some(key) => {
+                    q.insert(key.name().to_string(), s.clone());
+                }
+                None => log::warn!("keymap: unknown quick-create key {k:?} in prefs, skipped"),
+            }
+            continue;
+        }
         let Some(d) = DEFS.iter().find(|d| d.id == *id) else {
             log::warn!("keymap: unknown action id {id:?} in prefs, skipped");
             continue;
@@ -1595,8 +1622,8 @@ pub fn scrub_key_down() -> bool {
 /// single-letter key and needs no strip).
 pub fn take_search(ctx: &egui::Context, raw: &mut egui::RawInput) -> bool {
     use std::sync::atomic::Ordering;
-    // Quick create first: its chord is ctrl+Tab, which the search below
-    // would otherwise take, and while armed it owns every key.
+    // Quick create first: its chords are shift+Tab and ctrl+Tab, which the
+    // search below would otherwise take, and while armed it owns every key.
     quick_pre(ctx, raw);
     // A number field is being typed into: Tab is the spreadsheet move to
     // the next one (`num_tab_pre`), not the search or the scrub.
@@ -1631,8 +1658,8 @@ pub fn take_search(ctx: &egui::Context, raw: &mut egui::RawInput) -> bool {
 // ---------------------------------------------------------------------------
 // Quick create.
 //
-// ctrl+Tab over the graph arms a one-shot mode: the NEXT key adds the node
-// [`QUICK`] maps it to (the add menus' own add: placed and wired from the
+// shift+Tab over the graph arms a one-shot mode: the NEXT key adds the node
+// [`quick_map`] gives it (the add menus' own add: placed and wired from the
 // selection), then the mode is gone. Escape, a click, focus leaving the
 // window or any unmapped key just disarms. It lives at the RAW level, with
 // the Tab steal, because while armed every key event is stripped before
@@ -1643,8 +1670,94 @@ static QUICK_ARMED: AtomicBool = AtomicBool::new(false);
 /// The graph canvas was under the pointer on its last pass (the editor
 /// stamps it): quick create only arms there, like the search.
 static GRAPH_HOVERED: AtomicBool = AtomicBool::new(false);
-/// The letter's action, waiting for the graph editor to take it.
-static QUICK_PICK: RwLock<Option<(Act, bool)>> = RwLock::new(None);
+/// The letter's node (its add-menu label), waiting for the graph editor
+/// to take it, and whether it goes on a new branch (shift with the letter).
+static QUICK_PICK: RwLock<Option<(String, bool)>> = RwLock::new(None);
+
+/// Quick create's own key map, authored on its keyboard (ctrl+Tab over the
+/// graph): a PLAIN key, by `Key::name`, to the node it adds, by its label
+/// in the add search. An empty label CLEARS the key — a default letter
+/// taken off. It sits over the `Scope::Quick` rows' bindings (the
+/// defaults): an entry wins for its plain key, and assigning a key back to
+/// what its default gives removes the entry, so prefs stay a diff. Stored
+/// in the keymap prefs map, beside the overrides, as `quick.key:<key>`.
+static QUICK_KEYS: RwLock<BTreeMap<String, String>> = RwLock::new(BTreeMap::new());
+const QUICK_KEY_ID: &str = "quick.key:";
+/// A quick-create key changed on the keyboard: the app saves prefs.
+static QUICK_DIRTY: AtomicBool = AtomicBool::new(false);
+/// The quick-keys chord went down: the graph editor toggles its keyboard.
+static QUICK_KEYS_REQ: AtomicBool = AtomicBool::new(false);
+/// The keyboard is up (the editor stamps it): its chord then closes it
+/// wherever the pointer is, and a field typing into the search beside it
+/// does not swallow the chord.
+static QUICK_KEYS_OPEN: AtomicBool = AtomicBool::new(false);
+
+/// What a `Scope::Quick` row's binding gives when no entry shadows it.
+fn quick_default(key: Key) -> Option<&'static str> {
+    QUICK
+        .iter()
+        .find(|(a, _)| binding(*a) == Binding::plain(key))
+        .map(|(_, l)| *l)
+}
+
+/// Every plain key quick create answers, and the node (label) it adds:
+/// the defaults with the keyboard's entries laid over them, in keyboard
+/// order. (A default rebound to a CHORD in the keys window still fires;
+/// it is not a plain key, so it is not on this map.)
+pub fn quick_map() -> Vec<(Key, String)> {
+    let custom = QUICK_KEYS.read().unwrap();
+    let mut out: Vec<(Key, String)> = Vec::new();
+    for row in keyboard_rows() {
+        for cap in row {
+            let Some(key) = cap.key else { continue };
+            if out.iter().any(|(k, _)| *k == key) {
+                continue;
+            }
+            let label = match custom.get(key.name()) {
+                Some(l) => (!l.is_empty()).then(|| l.clone()),
+                None => quick_default(key).map(str::to_string),
+            };
+            if let Some(l) = label {
+                out.push((key, l));
+            }
+        }
+    }
+    out
+}
+
+/// Assign `label` to plain `key` on quick create's map (`None` clears the
+/// key). Back to what the defaults give = the entry goes.
+pub fn quick_assign(key: Key, label: Option<&str>) {
+    let mut q = QUICK_KEYS.write().unwrap();
+    let want = label.unwrap_or("");
+    if quick_default(key).unwrap_or("") == want {
+        q.remove(key.name());
+    } else {
+        q.insert(key.name().to_string(), want.to_string());
+    }
+    QUICK_DIRTY.store(true, Ordering::Relaxed);
+}
+
+/// Throw away every keyboard entry: quick create back to its defaults.
+pub fn quick_keys_reset() {
+    QUICK_KEYS.write().unwrap().clear();
+    QUICK_DIRTY.store(true, Ordering::Relaxed);
+}
+
+/// Has the keyboard changed the map since the last ask? (The app saves.)
+pub fn take_quick_dirty() -> bool {
+    QUICK_DIRTY.swap(false, Ordering::Relaxed)
+}
+
+/// The quick-keys chord went down since the last ask.
+pub fn take_quick_keys_toggle() -> bool {
+    QUICK_KEYS_REQ.swap(false, Ordering::Relaxed)
+}
+
+/// Stamped by the graph editor every pass.
+pub fn set_quick_keys_open(on: bool) {
+    QUICK_KEYS_OPEN.store(on, Ordering::Relaxed);
+}
 
 /// Is quick create waiting for its key?
 pub fn quick_armed() -> bool {
@@ -1661,28 +1774,29 @@ pub fn set_graph_hovered(on: bool) {
     }
 }
 
-/// The quick-create pick, once: the editor adds it, on a new branch when
-/// the flag says so (shift was held with the letter).
-pub fn take_quick_pick() -> Option<(Act, bool)> {
+/// The quick-create pick (a node label), once: the editor adds it, on a
+/// new branch when the flag says so (shift was held with the letter).
+pub fn take_quick_pick() -> Option<(String, bool)> {
     QUICK_PICK.write().unwrap().take()
 }
 
-/// The quick-create action a pressed key fires, if any. The arming chord's
-/// modifiers may still be held (ctrl+Tab, then G before letting go of
-/// ctrl): those are taken off before matching.
+/// The node (label) a pressed key adds, if any. The arming chord's
+/// modifiers may still be held (shift+Tab, then G before letting go of
+/// shift): those are taken off before matching.
 ///
 /// Shift asks for a new branch (the flag) and is taken off too, unless the
-/// letter is bound with shift or shift is part of the arming chord.
-fn quick_hit(key: Key, mods: Modifiers) -> Option<(Act, bool)> {
-    quick_hit_exact(key, mods).map(|a| (a, false)).or_else(|| {
+/// letter is bound with shift or shift is part of the arming chord (as it
+/// is by default: then shift is only the chord still held).
+fn quick_hit(key: Key, mods: Modifiers) -> Option<(String, bool)> {
+    quick_hit_exact(key, mods).map(|l| (l, false)).or_else(|| {
         (mods.shift && !binding(Act::GraphQuickCreate).mods.shift)
             .then(|| quick_hit_exact(key, Modifiers { shift: false, ..mods }))
             .flatten()
-            .map(|a| (a, true))
+            .map(|l| (l, true))
     })
 }
 
-fn quick_hit_exact(key: Key, mods: Modifiers) -> Option<Act> {
+fn quick_hit_exact(key: Key, mods: Modifiers) -> Option<String> {
     let arm = binding(Act::GraphQuickCreate).mods;
     let lifted = Modifiers {
         alt: mods.alt && !arm.alt,
@@ -1691,10 +1805,19 @@ fn quick_hit_exact(key: Key, mods: Modifiers) -> Option<Act> {
         command: mods.command && !(arm.ctrl || arm.command),
         mac_cmd: mods.mac_cmd && !(arm.ctrl || arm.command),
     };
-    QUICK.iter().map(|(a, _)| *a).find(|a| {
-        let b = binding(*a);
-        key == b.key && (mods.matches_exact(b.mods) || lifted.matches_exact(b.mods))
-    })
+    let plain = mods.matches_exact(Modifiers::NONE) || lifted.matches_exact(Modifiers::NONE);
+    if plain {
+        if let Some(l) = QUICK_KEYS.read().unwrap().get(key.name()) {
+            return (!l.is_empty()).then(|| l.clone());
+        }
+    }
+    QUICK
+        .iter()
+        .find(|(a, _)| {
+            let b = binding(*a);
+            key == b.key && (mods.matches_exact(b.mods) || lifted.matches_exact(b.mods))
+        })
+        .map(|(_, l)| l.to_string())
 }
 
 /// The raw-level half of quick create: arm on the chord, and while armed
@@ -1704,6 +1827,22 @@ fn quick_pre(ctx: &egui::Context, raw: &mut egui::RawInput) {
     if capturing() {
         QUICK_ARMED.store(false, Ordering::Relaxed);
         return;
+    }
+    // The keyboard's chord: toggle it, over the graph (or, once it is up,
+    // from anywhere — its own search field included). It disarms a
+    // waiting letter: the two modes never stack.
+    let keys = binding(Act::GraphQuickKeys);
+    if let Some(i) = raw.events.iter().position(|e| {
+        matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. }
+            if *key == keys.key && modifiers.matches_exact(keys.mods))
+    }) {
+        let open = QUICK_KEYS_OPEN.load(Ordering::Relaxed);
+        if open || (!ctx.egui_wants_keyboard_input() && GRAPH_HOVERED.load(Ordering::Relaxed)) {
+            raw.events.remove(i);
+            QUICK_KEYS_REQ.store(true, Ordering::Relaxed);
+            QUICK_ARMED.store(false, Ordering::Relaxed);
+            ctx.request_repaint();
+        }
     }
     let arm = binding(Act::GraphQuickCreate);
     let is_arm = |e: &egui::Event| {
@@ -2262,6 +2401,157 @@ fn cap_rect(rows: &[Vec<Cap>], ri: usize, ci: usize) -> egui::Rect {
 fn mix(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
     let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
     egui::Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
+}
+
+// ---------------------------------------------------------------------------
+// Quick create's keyboard (ctrl+Tab over the graph).
+
+/// What a click on quick create's keyboard asked for.
+pub enum QuickCap {
+    /// Pick a node for this key (left click); the cap's screen rect, so
+    /// the search can open beside it.
+    Assign(Key, egui::Rect),
+    /// Take the key's node off (right click).
+    Clear(Key),
+}
+
+/// A node's name on one line of a cap `w` wide: at `size`, else smaller
+/// down to a floor, else cut with an ellipsis — never broken mid-word
+/// onto a second line ("Transfo / rm" read as two words).
+fn fit_label(ui: &egui::Ui, text: &str, col: egui::Color32, w: f32, size: f32) -> std::sync::Arc<egui::Galley> {
+    const FLOOR: f32 = 7.5;
+    let mut s = size;
+    loop {
+        let g = ui.painter().layout_no_wrap(text.to_string(), egui::FontId::proportional(s), col);
+        if g.size().x <= w || s <= FLOOR {
+            if g.size().x <= w {
+                return g;
+            }
+            break;
+        }
+        s = (s - 0.5).max(FLOOR);
+    }
+    let mut job = egui::text::LayoutJob::single_section(
+        text.to_string(),
+        egui::TextFormat::simple(egui::FontId::proportional(FLOOR), col),
+    );
+    job.wrap = egui::text::TextWrapping {
+        max_width: w,
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('\u{2026}'),
+    };
+    ui.painter().layout_job(job)
+}
+
+/// A key quick create can hold: not the cancel (esc) and not Tab, whose
+/// chords arm the mode and open this board.
+fn quick_assignable(key: Key) -> bool {
+    !matches!(key, Key::Escape | Key::Tab)
+}
+
+/// The test hook for cap `key` on quick create's keyboard.
+pub fn quick_cap_id(key: Key) -> egui::Id {
+    egui::Id::new(("quick-cap", key.name()))
+}
+
+/// The board's size at `width`.
+pub fn quick_board_size(width: f32) -> egui::Vec2 {
+    let rows = keyboard_rows();
+    board_size(&rows) * (width / board_size(&rows).x)
+}
+
+/// Quick create's keyboard, `width` wide at `at`: every cap with the node
+/// it adds written across it, on the keys window's layout. A click asks to
+/// assign, a right click to clear; `picking` is the key whose node is
+/// being chosen, ringed.
+pub fn quick_keyboard(ui: &mut egui::Ui, at: egui::Pos2, width: f32, picking: Option<Key>) -> Option<QuickCap> {
+    let rows = keyboard_rows();
+    let s = width / board_size(&rows).x;
+    // Type scales with the board, about the keys window's size at 1.
+    let ts = s * KB_SCALE;
+    let map = quick_map();
+    let accent = theme::keys_quick();
+    let mut out = None;
+    for (ri, row) in rows.iter().enumerate() {
+        for (ci, cap) in row.iter().enumerate() {
+            let r0 = cap_rect(&rows, ri, ci);
+            let r = egui::Rect::from_min_size(at + r0.min.to_vec2() * s, r0.size() * s);
+            let key = cap.key.filter(|k| quick_assignable(*k));
+            let node = key.and_then(|k| map.iter().find(|(x, _)| *x == k).map(|(_, l)| l.as_str()));
+            let id = ui.id().with(("quick-cap", ri, ci));
+            let resp = match key {
+                Some(k) => {
+                    crate::widgets::note_rect(ui, quick_cap_id(k), r);
+                    ui.interact(r, id, egui::Sense::click())
+                }
+                None => ui.interact(r, id, egui::Sense::hover()),
+            };
+            let picked = key.is_some() && key == picking;
+            let mut fill = match (key, node) {
+                (None, _) => theme::lift(theme::key_cap(), -22),
+                (Some(_), None) => theme::lift(theme::key_cap(), -13),
+                (Some(_), Some(_)) => mix(theme::key_cap(), accent, 0.22),
+            };
+            if picked {
+                fill = mix(theme::key_cap(), accent, 0.45);
+            } else if key.is_some() && resp.hovered() {
+                fill = mix(fill, egui::Color32::WHITE, 0.10);
+            }
+            let stroke = if picked {
+                egui::Stroke::new(2.0, accent)
+            } else if node.is_some() {
+                egui::Stroke::new(1.0, mix(theme::border(), accent, 0.6))
+            } else {
+                egui::Stroke::new(1.0, theme::border())
+            };
+            let painter = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+            painter.rect_filled(r, 4.0 * ts, fill);
+            painter.rect_stroke(r, 4.0 * ts, stroke, egui::StrokeKind::Inside);
+            let lab_col = if key.is_none() { theme::text_weak() } else { theme::text() };
+            match node {
+                // The letter small in the corner, the node across the cap.
+                Some(n) => {
+                    painter.text(
+                        r.min + egui::vec2(3.0, 2.0),
+                        egui::Align2::LEFT_TOP,
+                        cap.label,
+                        egui::FontId::proportional((8.0 * ts).max(8.0)),
+                        lab_col,
+                    );
+                    let col = if picked { theme::text_hot() } else { theme::text_strong() };
+                    let g = fit_label(ui, n, col, r.width() - 4.0, (7.5 * ts).clamp(8.5, 12.0));
+                    let pos = egui::pos2(r.center().x - g.size().x * 0.5, r.max.y - g.size().y - 2.0);
+                    painter.galley(pos, g, col);
+                }
+                None => {
+                    let size = if cap.label.chars().count() > 1 { 9.5 } else { 13.0 };
+                    painter.text(
+                        r.center(),
+                        egui::Align2::CENTER_CENTER,
+                        cap.label,
+                        egui::FontId::proportional((size * ts).max(8.0)),
+                        lab_col,
+                    );
+                }
+            }
+            if let Some(k) = key {
+                let name = k.symbol_or_name();
+                let resp = match node {
+                    Some(n) => resp.on_hover_text(format!(
+                        "{name} adds {n} \u{2014} click to change, right-click clears"
+                    )),
+                    None => resp.on_hover_text(format!("{name}: click to give it a node")),
+                };
+                if resp.clicked() {
+                    out = Some(QuickCap::Assign(k, r));
+                } else if resp.secondary_clicked() {
+                    out = Some(QuickCap::Clear(k));
+                }
+            }
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -2901,20 +3191,65 @@ mod tests {
                 "quick create names {label:?}, which the comp's catalog does not offer"
             );
         }
-        for d in DEFS.iter().filter(|d| d.scope == Scope::Quick && d.act != Act::GraphQuickCreate) {
+        for d in DEFS
+            .iter()
+            .filter(|d| d.scope == Scope::Quick && !matches!(d.act, Act::GraphQuickCreate | Act::GraphQuickKeys))
+        {
             assert!(QUICK.iter().any(|(a, _)| *a == d.act), "{} has no QUICK row", d.id);
         }
     }
 
-    /// The letter after ctrl+Tab matches with ctrl let go or still held;
-    /// shift asks for a new branch.
+    /// The letter after shift+Tab matches with shift let go or still held;
+    /// ctrl is not lifted (ctrl+G is not G). With shift in the arming
+    /// chord, shift is not the branch modifier; rebind the chord without
+    /// it and shift+letter asks for a new branch.
     #[test]
     fn quick_hit_lifts_the_arming_chord() {
+        let _g = MAPS.lock().unwrap_or_else(|e| e.into_inner());
         reset_all();
-        assert_eq!(quick_hit(Key::G, Modifiers::NONE), Some((Act::QuickGrade, false)));
-        assert_eq!(quick_hit(Key::G, Modifiers::CTRL), Some((Act::QuickGrade, false)));
-        assert_eq!(quick_hit(Key::G, Modifiers::SHIFT), Some((Act::QuickGrade, true)));
+        let g = |k, m| quick_hit(k, m);
+        assert_eq!(g(Key::G, Modifiers::NONE), Some(("Grade".into(), false)));
+        assert_eq!(g(Key::G, Modifiers::SHIFT), Some(("Grade".into(), false)));
+        assert_eq!(g(Key::G, Modifiers::CTRL), None);
+        set(Act::GraphQuickCreate, Binding { key: Key::Tab, mods: Modifiers::CTRL });
+        assert_eq!(g(Key::G, Modifiers::CTRL), Some(("Grade".into(), false)));
+        assert_eq!(g(Key::G, Modifiers::SHIFT), Some(("Grade".into(), true)));
+        reset_all();
         assert_eq!(quick_hit(Key::J, Modifiers::NONE), None);
+    }
+
+    /// Every test that writes the process-wide maps holds this.
+    static MAPS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// The keyboard's entries shadow the defaults, clear a key, go away
+    /// when set back to the default, and round-trip through prefs.
+    #[test]
+    fn quick_keys_shadow_clear_and_persist() {
+        let _g = MAPS.lock().unwrap_or_else(|e| e.into_inner());
+        reset_all();
+        let get = |k: Key| quick_map().into_iter().find(|(x, _)| *x == k).map(|(_, l)| l);
+        assert_eq!(get(Key::G).as_deref(), Some("Grade"));
+        quick_assign(Key::G, Some("Blur"));
+        quick_assign(Key::J, Some("Grade"));
+        quick_assign(Key::B, None);
+        assert_eq!(get(Key::G).as_deref(), Some("Blur"));
+        assert_eq!(get(Key::J).as_deref(), Some("Grade"));
+        assert_eq!(get(Key::B), None);
+        assert_eq!(quick_hit(Key::G, Modifiers::NONE), Some(("Blur".into(), false)));
+        assert_eq!(quick_hit(Key::B, Modifiers::NONE), None);
+        let saved = overrides();
+        assert_eq!(saved.get("quick.key:G").map(String::as_str), Some("Blur"));
+        assert_eq!(saved.get("quick.key:B").map(String::as_str), Some(""));
+        reset_all();
+        assert_eq!(get(Key::G).as_deref(), Some("Grade"));
+        install(&saved);
+        assert_eq!(get(Key::G).as_deref(), Some("Blur"));
+        assert_eq!(get(Key::B), None);
+        // Back to the default: the entry goes, prefs stay a diff.
+        quick_assign(Key::G, Some("Grade"));
+        assert!(!overrides().contains_key("quick.key:G"));
+        assert!(take_quick_dirty());
+        reset_all();
     }
 
     #[test]
@@ -2999,6 +3334,7 @@ mod tests {
     /// racing `set`/`reset_all` would flake.
     #[test]
     fn overrides_are_diffs_and_round_trip() {
+        let _g = MAPS.lock().unwrap_or_else(|e| e.into_inner());
         reset_all();
         assert!(overrides().is_empty());
         assert_eq!(binding(Act::GraphTidy), Binding::plain(Key::T));

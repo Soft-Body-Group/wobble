@@ -555,6 +555,9 @@ struct NodeSearch {
     sel: usize,
     /// How the pick is wired and placed (shift at the pick adds `branch`).
     how: AddHow,
+    /// Opened from quick create's keyboard: the pick is ASSIGNED to this
+    /// key, not added to the graph.
+    assign: Option<egui::Key>,
 }
 
 /// How [`add_wired_as`] wires and places a new node.
@@ -572,8 +575,8 @@ impl AddHow {
     }
 }
 
-/// A catalog entry's builder, as quick create carries it.
-type QuickMake = std::sync::Arc<dyn Fn(usize) -> NodeKind + Send + Sync>;
+/// One row of the Tab search's pool: (label, node, category, status).
+type SearchRow = (String, NodeKind, Option<NodeCat>, NodeStatus);
 
 /// One addable node type.
 pub struct NodeEntry {
@@ -3431,6 +3434,8 @@ pub struct NodeEditor {
     last_center: Option<Pos2>,
     /// Tab node-search popup.
     search: Option<NodeSearch>,
+    /// Quick create's keyboard (ctrl+Tab) is up over the graph.
+    quick_keys: bool,
     /// Each node name's (angle, angular velocity) on its way to the angle
     /// `place_label` picked: names swing and bounce into place rather than
     /// snapping.
@@ -3713,34 +3718,124 @@ impl NodeEditor {
         self.ops_pie.is_some()
     }
 
-    /// Whether the Tab search popup is open (`--test-quickadd`: ctrl+Tab
+    /// Whether the Tab search popup is open (`--test-quickadd`: shift+Tab
     /// must not open it).
     pub fn test_search_open(&self) -> bool {
         self.search.is_some()
     }
 
-    /// Quick create's letters that add something HERE — the catalog entry
-    /// each names, offered in this graph (a dive offers its own world) and
-    /// past the project's maturity threshold — as (action, entry).
-    fn quick_entries(&self, min: NodeStatus) -> Vec<(crate::keymap::Act, &'static str, QuickMake)> {
-        let cat = node_catalog();
-        crate::keymap::QUICK
-            .iter()
-            .filter_map(|(a, label)| {
-                cat.iter()
-                    .find(|e| {
-                        e.label == *label
-                            && entry_offered(e, self.in_noise, self.in_geo, self.in_sdf, self.in_particles, self.in_genai, self.in_roto)
-                            && min.admits(e.status)
-                    })
-                    .map(|e| (*a, e.label, e.make.clone()))
-            })
-            .collect()
+    /// Whether quick create's keyboard is up (`--test-quickadd`).
+    pub fn test_quick_keys_open(&self) -> bool {
+        self.quick_keys
     }
 
-    /// The node a quick-create letter adds here, built with `slot`.
-    fn quick_kind(&self, act: crate::keymap::Act, min: NodeStatus, slot: usize) -> Option<NodeKind> {
-        self.quick_entries(min).into_iter().find(|(a, ..)| *a == act).map(|(_, _, make)| make(slot))
+    /// Every node the Tab search offers HERE — the catalog and its aliases
+    /// as this graph offers them (a dive offers its own world), plus the
+    /// plugins, past the project's maturity threshold — built with `slot`.
+    /// Quick create resolves its labels against the same pool, so a key
+    /// can hold anything the search can add.
+    fn search_pool(&self, min_status: NodeStatus, slot: usize) -> Vec<SearchRow> {
+        let mut all: Vec<SearchRow> = node_catalog()
+            .into_iter()
+            .chain(search_aliases())
+            .filter(|e| {
+                entry_offered(e, self.in_noise, self.in_geo, self.in_sdf, self.in_particles, self.in_genai, self.in_roto)
+            })
+            .filter(|e| min_status.admits(e.status))
+            .map(|e| ((e.label).to_string(), (e.make)(slot), Some(e.cat), e.status))
+            .collect();
+        // Controls are offered here for the same reason the right-click
+        // menu offers them: a comp exporting to an edit publishes them as
+        // the shot's panel. Only the body-only input proxies stay hidden.
+        // Not inside a sub-graph, like the right-click menu: a plugin is an
+        // image node.
+        let sub = self.in_noise || self.in_geo || self.in_sdf || self.in_particles || self.in_genai || self.in_roto;
+        all.extend(
+            engine::plugins::all()
+                .into_iter()
+                .filter(|d| !sub && (self.in_tool || !crate::tools::is_proxy_id(&d.type_id)))
+                .map(|d| {
+                    let kind = NodeKind::Custom { type_id: d.type_id.clone(), params: Default::default() };
+                    let status = status_of(&kind);
+                    (d.label.clone(), kind, None, status)
+                })
+                .filter(|(_, _, _, s)| min_status.admits(*s)),
+        );
+        all
+    }
+
+    /// The node quick create's `label` adds here, built with `slot`, if
+    /// this graph offers it.
+    fn quick_kind(&self, label: &str, min: NodeStatus, slot: usize) -> Option<NodeKind> {
+        self.search_pool(min, slot).into_iter().find(|(l, ..)| l == label).map(|(_, k, ..)| k)
+    }
+
+    /// Quick create's keyboard, centred on the graph `area`: the board, a
+    /// head naming the chords and a foot naming the gestures. A key clicked
+    /// opens the Tab search in ASSIGN mode beside its cap (the pick lands
+    /// on the key, `keymap::quick_assign`, and the app saves prefs).
+    fn quick_keys_ui(&mut self, ui: &egui::Ui, area: Rect, view: &View) {
+        use crate::keymap as km;
+        let width = (area.width() - 40.0).clamp(300.0, 860.0);
+        let board = km::quick_board_size(width);
+        let pos = egui::pos2(area.center().x - width * 0.5 - 8.0, area.center().y - board.y * 0.5 - 30.0);
+        let picking = self.search.as_ref().and_then(|s| s.assign);
+        let fmt = |b: km::Binding| {
+            ui.ctx().format_shortcut(&egui::KeyboardShortcut { modifiers: b.mods, logical_key: b.key })
+        };
+        let arm = fmt(km::binding(km::Act::GraphQuickCreate));
+        let mut hit = None;
+        let mut reset = false;
+        let mut close = false;
+        egui::Area::new(ui.id().with("quick-keys"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::window(ui.style()).show(ui, |ui| {
+                    ui.set_width(width);
+                    ui.horizontal(|ui| {
+                        ui.colored_label(crate::theme::keys_quick(), "quick create keys");
+                        ui.weak(format!("{arm}, then a key, adds its node"));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            close = ui.small_button("close").clicked();
+                            reset = ui
+                                .small_button("defaults")
+                                .on_hover_text("every key back to the built-in letters")
+                                .clicked();
+                        });
+                    });
+                    let (rect, _) = ui.allocate_exact_size(board, egui::Sense::hover());
+                    hit = km::quick_keyboard(ui, rect.min, width, picking);
+                    ui.weak("click a key to pick its node \u{00b7} right-click clears it \u{00b7} esc closes");
+                });
+            });
+        match hit {
+            Some(km::QuickCap::Assign(k, r)) => {
+                self.search = Some(NodeSearch {
+                    at: view.to_graph(r.left_bottom() + egui::vec2(0.0, 4.0)),
+                    query: String::new(),
+                    sel: 0,
+                    how: AddHow::default(),
+                    assign: Some(k),
+                });
+            }
+            Some(km::QuickCap::Clear(k)) => {
+                km::quick_assign(k, None);
+                if picking == Some(k) {
+                    self.search = None;
+                }
+            }
+            None => {}
+        }
+        if reset {
+            km::quick_keys_reset();
+        }
+        if close {
+            self.quick_keys = false;
+            if picking.is_some() {
+                self.search = None;
+            }
+        }
     }
 
     /// The armed mode's card beside the pointer: every letter and what it
@@ -3748,10 +3843,11 @@ impl NodeEditor {
     /// not take the hover off the graph (that disarms).
     fn draw_quick_card(&self, ui: &egui::Ui, at: Pos2, min: NodeStatus) {
         use crate::keymap as km;
-        let rows: Vec<(String, String)> = self
-            .quick_entries(min)
+        let pool = self.search_pool(min, 0);
+        let rows: Vec<(String, String)> = km::quick_map()
             .into_iter()
-            .map(|(a, label, _)| (km::binding(a).key.symbol_or_name().to_string(), label.to_string()))
+            .filter(|(_, label)| pool.iter().any(|(l, ..)| l == label))
+            .map(|(k, label)| (k.symbol_or_name().to_string(), label))
             .collect();
         let painter = ui.ctx().layer_painter(egui::LayerId::new(
             egui::Order::Foreground,
@@ -3773,16 +3869,14 @@ impl NodeEditor {
         painter.rect(r, 6.0, vis.window_fill, vis.window_stroke, egui::StrokeKind::Inside);
         let accent = crate::theme::keys_quick();
         let chord = km::binding(km::Act::GraphQuickCreate);
+        let keys = km::binding(km::Act::GraphQuickKeys);
+        let fmt = |b: km::Binding| {
+            ui.ctx().format_shortcut(&egui::KeyboardShortcut { modifiers: b.mods, logical_key: b.key })
+        };
         painter.text(
             r.min + egui::vec2(8.0, 5.0),
             egui::Align2::LEFT_TOP,
-            format!(
-                "quick create ({}) \u{00b7} esc cancels",
-                ui.ctx().format_shortcut(&egui::KeyboardShortcut {
-                    modifiers: chord.mods,
-                    logical_key: chord.key
-                })
-            ),
+            format!("quick create ({}) \u{00b7} esc cancels \u{00b7} {} edits", fmt(chord), fmt(keys)),
             font.clone(),
             vis.weak_text_color(),
         );
@@ -3990,6 +4084,7 @@ impl Default for NodeEditor {
             anim: std::collections::HashMap::new(),
             last_center: None,
             search: None,
+            quick_keys: false,
             label_anim: Default::default(),
             label_hits: Vec::new(),
             rename: None,
@@ -7333,6 +7428,7 @@ impl NodeEditor {
                             query: String::new(),
                             sel: 0,
                             how: AddHow { branch: true, here: true },
+                            assign: None,
                         });
                     }
                 }
@@ -7813,11 +7909,20 @@ impl NodeEditor {
             }
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            // Quick create's keyboard: Escape closes it — unless its search
+            // is up, which takes this Escape for itself (and the keyboard
+            // stays to pick another key).
+            let keys_closed = self.quick_keys && self.search.is_none() && {
+                self.quick_keys = false;
+                true
+            };
             // A popup swallows the Escape that closes it; the selection
             // only clears on a bare one. A colour picker open anywhere
             // counts: it takes the key itself, and clearing the selection
             // under it would drop a HUD chip's picker mid-pick.
-            if self.pie.take().is_some()
+            if keys_closed
+                || self.quick_keys
+                || self.pie.take().is_some()
                 || self.rename.take().is_some()
                 || self.ops_pie.take().is_some()
                 || self.node_pie.take().is_some()
@@ -7841,17 +7946,24 @@ impl NodeEditor {
             && !ui.ctx().egui_wants_keyboard_input()
         {
             let at = pointer.map(|p| view.to_graph(p)).unwrap_or(Pos2::ZERO);
-            // Shift+Tab: the search adds on a new branch (so does shift held
-            // at the pick).
+            // Shift held at the pick adds on a new branch. (shift+Tab over
+            // the graph is quick create now, so it never reaches here.)
             let how = AddHow::branch(ui.input(|i| i.modifiers.shift));
-            self.search = Some(NodeSearch { at, query: String::new(), sel: 0, how });
+            self.search = Some(NodeSearch { at, query: String::new(), sel: 0, how, assign: None });
         }
-        // Quick create (ctrl+Tab, then one key): `keymap::quick_pre` arms
+        // Quick create (shift+Tab, then one key): `keymap::quick_pre` arms
         // it and turns the key into a pick; the add is the search's own.
         crate::keymap::set_graph_hovered(resp.hovered() && self.search.is_none());
-        if let Some((act, branch)) = crate::keymap::take_quick_pick() {
+        // Its keyboard (ctrl+Tab): toggled at the raw level, drawn below.
+        if crate::keymap::take_quick_keys_toggle() {
+            self.quick_keys = !self.quick_keys;
+            if !self.quick_keys && self.search.as_ref().is_some_and(|s| s.assign.is_some()) {
+                self.search = None;
+            }
+        }
+        if let Some((label, branch)) = crate::keymap::take_quick_pick() {
             let at = pointer.map(|p| view.to_graph(p)).unwrap_or(Pos2::ZERO);
-            if let Some(kind) = self.quick_kind(act, graph.node_status_min, *next_read_slot) {
+            if let Some(kind) = self.quick_kind(&label, graph.node_status_min, *next_read_slot) {
                 if kind.reader_slot().is_some() {
                     *next_read_slot += 1;
                 }
@@ -8496,7 +8608,9 @@ impl NodeEditor {
         if let (Some(((_, _, src), _)), Some(p)) = (wire_under, pointer) {
             let range = self.wire_ranges.get(&src).copied();
             if let (None, Some((a, b))) = (hit_node, range) {
-                if !ui.input(|i| i.pointer.any_down()) {
+                // Quick create's keyboard covers the wires: no reading
+                // through it.
+                if !ui.input(|i| i.pointer.any_down()) && !self.quick_keys {
                     let painter = ui.ctx().layer_painter(egui::LayerId::new(
                         egui::Order::Tooltip,
                         ui.id().with("wire-range"),
@@ -9445,6 +9559,7 @@ impl NodeEditor {
                 item(km::Act::GraphRegionPie, "hold: region patch"),
                 item(km::Act::GraphSearch, "search (shift: new branch)"),
                 item(km::Act::GraphQuickCreate, "quick create: then one key adds a node"),
+                item(km::Act::GraphQuickKeys, "quick create keys: pick each key's node"),
                 item(km::Act::GraphGrab, "grab a noodle (several selected: all their noodles)"),
                 item(km::Act::GraphTidy, "tidy"),
                 item(km::Act::GraphRename, "rename"),
@@ -11628,10 +11743,16 @@ impl NodeEditor {
         }
 
         // --- tab search popup ---
-        if let Some(NodeSearch { at: gpos, query, sel, how }) = &mut self.search {
+        let pool = if self.search.is_some() {
+            self.search_pool(graph.node_status_min, *next_read_slot)
+        } else {
+            Vec::new()
+        };
+        if let Some(NodeSearch { at: gpos, query, sel, how, assign }) = &mut self.search {
             let mut how = *how;
             how.branch |= ui.input(|i| i.modifiers.shift);
             let gpos = *gpos;
+            let assign = *assign;
             let spos = view.to_screen(gpos);
             let mut close = resp.clicked();
             let mut pick: Option<NodeKind> = None;
@@ -11648,18 +11769,19 @@ impl NodeEditor {
                 close = true;
             }
             egui::Area::new(ui.id().with("node-search"))
-                .order(egui::Order::Foreground)
+                // Over quick create's keyboard when it picks for a key: a
+                // click on the board raises the board.
+                .order(if assign.is_some() { egui::Order::Tooltip } else { egui::Order::Foreground })
                 .fixed_pos(spos)
                 .show(ui.ctx(), |ui| {
                     egui::Frame::window(ui.style()).show(ui, |ui| {
                         ui.set_width(160.0);
-                        let te = ui.add(
-                            egui::TextEdit::singleline(query).hint_text(if how.branch && !selection.is_empty() {
-                                "add on a new branch…"
-                            } else {
-                                "add node…"
-                            }),
-                        );
+                        let hint = match assign {
+                            Some(k) => format!("node for {}…", k.symbol_or_name()),
+                            None if how.branch && !selection.is_empty() => "add on a new branch…".to_string(),
+                            None => "add node…".to_string(),
+                        };
+                        let te = ui.add(egui::TextEdit::singleline(query).hint_text(hint));
                         te.request_focus();
                         // A new letter re-ranks everything, so the walk
                         // starts again at the top rather than pointing at
@@ -11669,40 +11791,9 @@ impl NodeEditor {
                         }
                         let q = query.to_lowercase();
                         // Same catalog the right-click menu groups: one
-                        // source of truth, flattened for typing at.
-                        let slot = *next_read_slot;
-                        // The project's maturity threshold applies here as
-                        // it does in the right-click menu: one filter.
-                        let min_status = graph.node_status_min;
-                        let mut all: Vec<(String, NodeKind, Option<NodeCat>, NodeStatus)> =
-                            node_catalog()
-                                .into_iter()
-                                .chain(search_aliases())
-                                .filter(|e| {
-                                    entry_offered(e, self.in_noise, self.in_geo, self.in_sdf, self.in_particles, self.in_genai, self.in_roto)
-                                })
-                                .filter(|e| min_status.admits(e.status))
-                                .map(|e| {
-                                    ((e.label).to_string(), (e.make)(slot), Some(e.cat), e.status)
-                                })
-                                .collect();
-                        // Controls are offered here for the same reason the
-                        // right-click menu offers them: a comp exporting to an
-                        // edit publishes them as the shot's panel. Only the
-                        // body-only input proxies stay hidden.
-                        // Not inside a sub-graph, like the right-click
-                        // menu: a plugin is an image node.
-                        let sub = self.in_noise || self.in_geo || self.in_sdf || self.in_particles || self.in_genai || self.in_roto;
-                        all.extend(engine::plugins::all().into_iter().filter(|d| {
-                            !sub && (self.in_tool || !crate::tools::is_proxy_id(&d.type_id))
-                        }).map(|d| {
-                            let kind = NodeKind::Custom {
-                                type_id: d.type_id.clone(),
-                                params: Default::default(),
-                            };
-                            let status = status_of(&kind);
-                            (d.label.clone(), kind, None, status)
-                        }).filter(|(_, _, _, s)| min_status.admits(*s)));
+                        // source of truth, flattened for typing at — and the
+                        // pool quick create resolves its keys against.
+                        let all = pool;
                         // Empty, the most-used few; typed, the best few
                         // (usage lifting close matches) — see `rank_search`. A whole catalog under the
                         // field ran the full height of the screen.
@@ -11756,7 +11847,15 @@ impl NodeEditor {
                             if hit {
                                 *self.use_counts.entry(name.clone()).or_insert(0) += 1;
                                 self.use_counts_dirty = true;
-                                pick = Some(kind);
+                                match assign {
+                                    // From quick create's keyboard: the key
+                                    // takes the node, nothing is added.
+                                    Some(k) => {
+                                        crate::keymap::quick_assign(k, Some(&name));
+                                        close = true;
+                                    }
+                                    None => pick = Some(kind),
+                                }
                             }
                         }
                         if total > SEARCH_MAX {
@@ -11788,6 +11887,13 @@ impl NodeEditor {
             if let Some(p) = pointer {
                 self.draw_quick_card(ui, p, graph.node_status_min);
             }
+        }
+
+        // --- quick create's keyboard (ctrl+Tab): every key with the node it
+        // adds; a click opens the search to pick one for it.
+        crate::keymap::set_quick_keys_open(self.quick_keys);
+        if self.quick_keys {
+            self.quick_keys_ui(ui, resp.rect, &view);
         }
 
         // --- the backtick pie: the active region's common sources in a

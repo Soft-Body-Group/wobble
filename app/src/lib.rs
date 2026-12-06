@@ -15749,7 +15749,8 @@ impl Gfx {
                                 ("rgb slider: hold D".into(), "slide orange / cyan (temperature)"),
                                 ("rgb slider: hold F".into(), "slide green / magenta (tint)"),
                 (key_of(Act::GraphSearch), "graph: node search at the cursor"),
-                (key_of(Act::GraphQuickCreate), "graph: quick create \u{2014} then one key adds its node (G grade, B blur\u{2026}; remap under quick create)"),
+                (key_of(Act::GraphQuickCreate), "graph: quick create \u{2014} then one key adds its node (G grade, B blur\u{2026})"),
+                (key_of(Act::GraphQuickKeys), "graph: quick create's keyboard \u{2014} click a key, search for the node it adds"),
                 (key_of(Act::DiveIn), "graph: open the selected subwob / Noise / 2dini"),
                 (key_of(Act::DiveOut), "graph: back up one level out of it"),
                 (key_of(Act::GraphBypass), "graph: bypass the selection"),
@@ -15824,7 +15825,9 @@ impl Gfx {
         }
         // The keys… window (hotkey remapper). A changed binding goes
         // into prefs at once — a remap must survive a crash.
-        if self.keys_ui.window(&ctx, fullscreen) {
+        // Quick create's keyboard (ctrl+Tab over the graph) writes the same
+        // map: its keys ride in `prefs.keys` beside the overrides.
+        if self.keys_ui.window(&ctx, fullscreen) | keymap::take_quick_dirty() {
             self.prefs.keys = keymap::overrides();
             save_prefs(&self.prefs);
         }
