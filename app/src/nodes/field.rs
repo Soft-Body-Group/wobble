@@ -229,12 +229,12 @@ pub(crate) fn panel(
                     ui.selectable_value(mode, m, m.name());
                 }
             });
-            row(ui, rcx, "amount", amount, -2.0, 2.0, Some(if *mode == WarpMode::Curl { 2 } else { 3 }));
+            row(ui, rcx, "amount", amount, -2.0, 2.0, Some(WARP_AMOUNT));
             ui.weak(if *mode == WarpMode::Curl {
-                "input 2 is a POTENTIAL: the offset is its curl, so the \
+                "the potential input's curl is the offset, so the \
                  domain swirls rather than pooling"
             } else {
-                "inputs 2 and 3 offset x and y"
+                "the x and y inputs offset the source"
             });
         }
         FieldNode::Seed { shift } => {

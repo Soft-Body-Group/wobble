@@ -147,7 +147,7 @@ fn cases() -> Vec<(&'static str, NoiseParams)> {
                     (2, fbm([0.2, 0.2], 5.0)),
                     (3, FieldNode::Warp { mode: WarpMode::Offset, amount: 0.2 }),
                 ],
-                vec![((3, 0), 1), ((3, 1), 2), ((3, 2), 2)],
+                vec![((3, 0), 1), ((3, 1), 2), ((3, field::WARP_Y), 2)],
                 3,
             ),
         ),

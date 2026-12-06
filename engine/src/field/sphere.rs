@@ -283,12 +283,12 @@ impl Walk<'_> {
                 voronoi3(q, arg(2, jitter), seed, mode.code(), self.phase * speed)
             }
             FieldNode::Warp { mode: WarpMode::Offset, amount } => {
-                let amt = arg(3, amount);
-                let d = [arg(1, 0.0), arg(2, 0.0), wired(1, p, sd + DZ_SEED).unwrap_or(0.0)];
+                let amt = arg(WARP_AMOUNT, amount);
+                let d = [arg(1, 0.0), arg(WARP_Y, 0.0), wired(1, p, sd + DZ_SEED).unwrap_or(0.0)];
                 wired(0, [0, 1, 2].map(|a| p[a] + d[a] * amt), sd).unwrap_or(0.0)
             }
             FieldNode::Warp { mode: WarpMode::Curl, amount } => {
-                let amt = arg(2, amount);
+                let amt = arg(WARP_AMOUNT, amount);
                 let e = 1.0 / 512.0;
                 let g = [0, 1, 2].map(|a| {
                     let at = |s: f32| {

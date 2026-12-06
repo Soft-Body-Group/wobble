@@ -45,9 +45,9 @@ pub const FBM_MAX_OCTAVES: u32 = 8;
 /// serializes into the setup as part of the node that owns it. The editor
 /// still edits it through the ordinary node editor by holding the same nodes
 /// as `NodeKind::Field`; this is what that editing session is saved as.
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(default))]
+#[cfg_attr(feature = "serde", serde(from = "FieldGraphWire"))]
 pub struct FieldGraph {
     pub nodes: BTreeMap<NodeId, FieldNode>,
     /// (consumer, socket) -> producer.
@@ -71,6 +71,64 @@ pub struct FieldGraph {
     /// graph. The compiler ignores it, like `layout`.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "std::collections::BTreeSet::is_empty"))]
     pub keep_open: std::collections::BTreeSet<NodeId>,
+    /// Which socket layout the graph was saved with ([`FIELD_GRAPH_VERSION`]).
+    /// A graph read from a file without one is version 0 and is migrated as
+    /// it loads; a graph made in code is always the current one.
+    pub version: u32,
+}
+
+/// The current socket layout. 1: a Warp's `amount` is socket 2 in both modes
+/// (an Offset warp's `y` moved to 3).
+pub const FIELD_GRAPH_VERSION: u32 = 1;
+
+impl Default for FieldGraph {
+    fn default() -> Self {
+        FieldGraph {
+            nodes: BTreeMap::new(),
+            edges: BTreeMap::new(),
+            out: None,
+            layout: BTreeMap::new(),
+            next_id: 0,
+            disabled: Default::default(),
+            keep_open: Default::default(),
+            version: FIELD_GRAPH_VERSION,
+        }
+    }
+}
+
+/// What a saved graph reads as before it is migrated: a missing version is
+/// 0, the layout from before versions existed.
+#[cfg(feature = "serde")]
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct FieldGraphWire {
+    nodes: BTreeMap<NodeId, FieldNode>,
+    #[serde(with = "edge_map")]
+    edges: BTreeMap<(NodeId, usize), NodeId>,
+    out: Option<NodeId>,
+    layout: BTreeMap<NodeId, [f32; 2]>,
+    next_id: NodeId,
+    disabled: std::collections::BTreeSet<NodeId>,
+    keep_open: std::collections::BTreeSet<NodeId>,
+    version: u32,
+}
+
+#[cfg(feature = "serde")]
+impl From<FieldGraphWire> for FieldGraph {
+    fn from(w: FieldGraphWire) -> Self {
+        let mut g = FieldGraph {
+            nodes: w.nodes,
+            edges: w.edges,
+            out: w.out,
+            layout: w.layout,
+            next_id: w.next_id,
+            disabled: w.disabled,
+            keep_open: w.keep_open,
+            version: w.version,
+        };
+        g.migrate();
+        g
+    }
 }
 
 /// What a bypassed field node evaluates to.
@@ -83,6 +141,31 @@ pub enum Bypass {
 }
 
 impl FieldGraph {
+    /// Bring a graph saved with an older socket layout up to
+    /// [`FIELD_GRAPH_VERSION`]. Idempotent.
+    pub fn migrate(&mut self) {
+        if self.version < 1 {
+            // Offset warps had (x 1, y 2, amount 3); amount is 2 now.
+            let warps: Vec<NodeId> = self
+                .nodes
+                .iter()
+                .filter(|(_, n)| matches!(n, FieldNode::Warp { mode: WarpMode::Offset, .. }))
+                .map(|(id, _)| *id)
+                .collect();
+            for id in warps {
+                let y = self.edges.remove(&(id, 2));
+                let amt = self.edges.remove(&(id, 3));
+                if let Some(s) = y {
+                    self.edges.insert((id, WARP_Y), s);
+                }
+                if let Some(s) = amt {
+                    self.edges.insert((id, WARP_AMOUNT), s);
+                }
+            }
+        }
+        self.version = FIELD_GRAPH_VERSION;
+    }
+
     /// What the graph EXPOSES to the node that owns it: every Slider and
     /// Input, by name, in id order. Sliders become widgets on the owner's
     /// panel and channels; Inputs become channels only. Two nodes with one
@@ -581,6 +664,11 @@ const fn fi(name: &'static str, slot: usize) -> FieldInput {
     FieldInput { name, slot }
 }
 
+/// A Warp's `amount` socket, in BOTH modes.
+pub const WARP_AMOUNT: usize = 2;
+/// An Offset Warp's `y` socket (Curl has none).
+pub const WARP_Y: usize = 3;
+
 impl FieldNode {
     pub fn name(&self) -> &'static str {
         match self {
@@ -642,9 +730,13 @@ impl FieldNode {
             FieldNode::Math { .. } => vec![fi("a", 0), fi("b", 1)],
             FieldNode::Mix { .. } => vec![fi("a", 0), fi("b", 1), fi("t", 2)],
             FieldNode::Remap { .. } => vec![fi("field", 0)],
+            // The SAME index means the same thing in both modes (amount is
+            // socket 2 either way), so flipping the mode keeps every wire
+            // and key: Offset only appends `y`. Graphs saved before this
+            // order are migrated on load (`FieldGraph::version`).
             FieldNode::Warp { mode, .. } => match mode {
                 WarpMode::Offset => {
-                    vec![fi("field", 0), fi("x", 1), fi("y", 2), fi("amount", 3)]
+                    vec![fi("field", 0), fi("x", 1), fi("amount", 3), fi("y", 2)]
                 }
                 WarpMode::Curl => vec![fi("field", 0), fi("potential", 1), fi("amount", 3)],
             },
@@ -686,8 +778,7 @@ impl FieldNode {
             (FieldNode::Mix { a, .. }, 0) => *a,
             (FieldNode::Mix { b, .. }, 1) => *b,
             (FieldNode::Mix { t, .. }, 2) => *t,
-            (FieldNode::Warp { mode: WarpMode::Offset, amount }, 3) => *amount,
-            (FieldNode::Warp { mode: WarpMode::Curl, amount }, 2) => *amount,
+            (FieldNode::Warp { amount, .. }, WARP_AMOUNT) => *amount,
             (FieldNode::Seed { shift }, 1) => *shift,
             _ => return None,
         })
@@ -720,8 +811,7 @@ impl FieldNode {
             (FieldNode::Mix { a, .. }, 0) => a,
             (FieldNode::Mix { b, .. }, 1) => b,
             (FieldNode::Mix { t, .. }, 2) => t,
-            (FieldNode::Warp { mode: WarpMode::Offset, amount }, 3) => amount,
-            (FieldNode::Warp { mode: WarpMode::Curl, amount }, 2) => amount,
+            (FieldNode::Warp { amount, .. }, WARP_AMOUNT) => amount,
             (FieldNode::Seed { shift }, 1) => shift,
             _ => return false,
         };
@@ -1361,14 +1451,11 @@ fn emit(
             // The drivers are read at the ORIGINAL coordinate; only the
             // source is moved. Reading them at the warped coordinate would
             // be a feedback loop with no fixed point.
-            // Curl reads one driver where Offset reads two, so `amount` is
-            // the third socket there and the fourth here.
-            let amt_i = if *mode == WarpMode::Curl { 2 } else { 3 };
-            writeln!(body, "    let amt = {};", arg(amt_i, "p")).unwrap();
+            writeln!(body, "    let amt = {};", arg(WARP_AMOUNT, "p")).unwrap();
             match mode {
                 WarpMode::Offset => {
                     writeln!(body, "    let dx = {};", arg(1, "p")).unwrap();
-                    writeln!(body, "    let dy = {};", arg(2, "p")).unwrap();
+                    writeln!(body, "    let dy = {};", arg(WARP_Y, "p")).unwrap();
                     if sphere.is_some() {
                         // Two drivers cannot push in three dimensions: the
                         // third is the first at a moved seed.
@@ -1916,11 +2003,10 @@ pub fn eval_one(
             out_lo + (out_hi - out_lo) * t
         }
         FieldNode::Warp { mode, amount } => {
-            let amt_i = if mode == WarpMode::Curl { 2 } else { 3 };
-            let amt = arg!(amt_i, p, amount);
+            let amt = arg!(WARP_AMOUNT, p, amount);
             let q = match mode {
                 WarpMode::Offset => {
-                    [p[0] + arg!(1, p, 0.0) * amt, p[1] + arg!(2, p, 0.0) * amt]
+                    [p[0] + arg!(1, p, 0.0) * amt, p[1] + arg!(WARP_Y, p, 0.0) * amt]
                 }
                 WarpMode::Curl => {
                     let e = 1.0 / 512.0;
@@ -2089,5 +2175,109 @@ mod uniform_scale_tests {
         v["Fbm"].as_object_mut().unwrap().remove("uniform");
         let n: FieldNode = serde_json::from_value(v).unwrap();
         assert_eq!(n.literal(7), Some(1.0));
+    }
+}
+
+#[cfg(test)]
+mod warp_socket_tests {
+    use super::*;
+
+    fn by_name(n: &FieldNode, name: &str) -> usize {
+        n.inputs().iter().position(|i| i.name == name).unwrap()
+    }
+
+    /// The graph a script builds: a Warp made in Offset mode, `amount` wired
+    /// BY NAME to Shape * 0.05, then the mode flipped to Curl. The wire must
+    /// still be the amount, so outside the shape nothing moves.
+    pub(crate) fn curl_in_a_shape() -> FieldGraph {
+        let mut g = FieldGraph::default();
+        let fbm = |s: f32, seed: f32| {
+            let mut f = FieldNode::default();
+            f.set_literal(0, s);
+            f.set_literal(1, s);
+            f.set_literal(6, seed);
+            f
+        };
+        g.nodes.insert(1, fbm(0.1, 0.0));
+        g.nodes.insert(2, fbm(0.2, 3.0));
+        g.nodes.insert(
+            3,
+            FieldNode::Shape { kind: ShapeKind::Ellipse, center: [0.5, 0.25], size: [0.12, 0.12], feather: 0.01 },
+        );
+        g.nodes.insert(4, FieldNode::Math { op: MathOp::Mul, a: 0.0, b: 0.05 });
+        let mut w = FieldNode::Warp { mode: WarpMode::Offset, amount: 0.0 };
+        g.edges.insert((5, 0), 1);
+        g.edges.insert((5, by_name(&w, "x")), 2);
+        g.edges.insert((5, by_name(&w, "amount")), 4);
+        g.edges.insert((4, 0), 3);
+        if let FieldNode::Warp { mode, .. } = &mut w {
+            *mode = WarpMode::Curl;
+        }
+        assert_eq!(by_name(&w, "potential"), 1);
+        assert_eq!(by_name(&w, "amount"), WARP_AMOUNT);
+        g.nodes.insert(5, w);
+        g.out = Some(5);
+        g
+    }
+
+    #[test]
+    fn a_curl_amount_wired_in_offset_mode_survives_the_mode_flip() {
+        let g = curl_in_a_shape();
+        let plain = |p: [f32; 2]| {
+            let mut s = g.clone();
+            s.out = Some(1);
+            eval_cpu(&s, p, 0.0, 0.0, 1.0)
+        };
+        // Outside the shape: exactly the source.
+        for p in [[0.1, 0.1], [0.9, 0.4], [0.2, 0.45]] {
+            assert_eq!(eval_cpu(&g, p, 0.0, 0.0, 1.0), plain(p), "{p:?} moved");
+        }
+        // Inside: moved.
+        let moved = [[0.5, 0.25], [0.47, 0.22], [0.53, 0.27]]
+            .iter()
+            .filter(|p| (eval_cpu(&g, **p, 0.0, 0.0, 1.0) - plain(**p)).abs() > 1e-3)
+            .count();
+        assert!(moved >= 2, "the warp did nothing inside the shape");
+    }
+
+    #[test]
+    fn both_warp_modes_put_amount_on_socket_two() {
+        for mode in WarpMode::ALL {
+            let mut w = FieldNode::Warp { mode, amount: 0.7 };
+            assert_eq!(w.inputs()[WARP_AMOUNT].name, "amount");
+            assert_eq!(w.literal(WARP_AMOUNT), Some(0.7));
+            assert!(w.set_literal(WARP_AMOUNT, 0.1));
+            assert_eq!(w.literal(WARP_AMOUNT), Some(0.1));
+        }
+        assert_eq!(FieldNode::Warp { mode: WarpMode::Offset, amount: 0.0 }.inputs()[WARP_Y].name, "y");
+    }
+
+    /// A graph saved before the layout change holds an Offset warp's y on
+    /// socket 2 and its amount on 3; loading swaps them, and a Curl warp's
+    /// amount (already on 2) is left alone.
+    #[cfg(feature = "serde")]
+    #[test]
+    fn an_old_offset_warp_is_migrated_on_load() {
+        let mut g = FieldGraph::default();
+        g.nodes.insert(1, FieldNode::default());
+        g.nodes.insert(2, FieldNode::Const { value: 0.1, name: "y".into() });
+        g.nodes.insert(3, FieldNode::Const { value: 0.5, name: "amt".into() });
+        g.nodes.insert(4, FieldNode::Warp { mode: WarpMode::Offset, amount: 1.0 });
+        g.nodes.insert(5, FieldNode::Warp { mode: WarpMode::Curl, amount: 1.0 });
+        g.edges.insert((4, 0), 1);
+        g.edges.insert((4, 2), 2);
+        g.edges.insert((4, 3), 3);
+        g.edges.insert((5, 0), 4);
+        g.edges.insert((5, 2), 3);
+        let mut v = serde_json::to_value(&g).unwrap();
+        v.as_object_mut().unwrap().remove("version");
+        let back: FieldGraph = serde_json::from_value(v).unwrap();
+        assert_eq!(back.version, FIELD_GRAPH_VERSION);
+        assert_eq!(back.edges[&(4, WARP_Y)], 2);
+        assert_eq!(back.edges[&(4, WARP_AMOUNT)], 3);
+        assert_eq!(back.edges[&(5, 2)], 3);
+        // A current graph round-trips untouched.
+        let again: FieldGraph = serde_json::from_str(&serde_json::to_string(&back).unwrap()).unwrap();
+        assert_eq!(again, back);
     }
 }

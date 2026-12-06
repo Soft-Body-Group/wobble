@@ -123,8 +123,8 @@ impl NoisePreset {
                 let w = b.add(FieldNode::Warp { mode: WarpMode::Offset, amount: 0.3 }, 1.0, 2.0);
                 b.wire(w, &[0], base);
                 b.wire(w, &[1], wx);
-                b.wire(w, &[2], wy);
-                b.wire(w, &[3], amt);
+                b.wire(w, &[WARP_Y], wy);
+                b.wire(w, &[WARP_AMOUNT], amt);
                 w
             }
             NoisePreset::Marble => {
@@ -139,8 +139,8 @@ impl NoisePreset {
                 let w = b.add(FieldNode::Warp { mode: WarpMode::Offset, amount: 0.35 }, 1.0, 2.0);
                 b.wire(w, &[0], ridge);
                 b.wire(w, &[1], wx);
-                b.wire(w, &[2], wy);
-                b.wire(w, &[3], amt);
+                b.wire(w, &[WARP_Y], wy);
+                b.wire(w, &[WARP_AMOUNT], amt);
                 let pow = b.add(math(MathOp::Pow), 1.0, 3.0);
                 b.wire(pow, &[0], w);
                 b.wire(pow, &[1], veins);
@@ -172,8 +172,8 @@ impl NoisePreset {
                 let bend = b.add(fbm(FieldFbmMode::Fbm, 0.3, 3, 17.0), 1.0, 1.0);
                 let w = b.add(FieldNode::Warp { mode: WarpMode::Offset, amount: 0.06 }, 1.0, 2.0);
                 b.wire(w, &[0], s);
-                b.wire(w, &[2], bend);
-                b.wire(w, &[3], amt);
+                b.wire(w, &[WARP_Y], bend);
+                b.wire(w, &[WARP_AMOUNT], amt);
                 w
             }
             NoisePreset::Cells => {
@@ -196,7 +196,7 @@ impl NoisePreset {
                 let w = b.add(FieldNode::Warp { mode: WarpMode::Offset, amount: 0.015 }, 1.0, 2.0);
                 b.wire(w, &[0], v);
                 b.wire(w, &[1], wx);
-                b.wire(w, &[2], wy);
+                b.wire(w, &[WARP_Y], wy);
                 let div = b.add(math(MathOp::Div), 1.0, 3.0);
                 b.wire(div, &[0], w);
                 b.wire(div, &[1], width);
@@ -216,7 +216,7 @@ impl NoisePreset {
                 let w = b.add(FieldNode::Warp { mode: WarpMode::Offset, amount: 0.04 }, 1.0, 2.0);
                 b.wire(w, &[0], v);
                 b.wire(w, &[1], wx);
-                b.wire(w, &[2], wy);
+                b.wire(w, &[WARP_Y], wy);
                 let r = b.add(remap(0.0, 0.12, 1.0, 0.0), 1.0, 3.0);
                 b.wire(r, &[0], w);
                 let pow = b.add(math(MathOp::Pow), 1.0, 4.0);

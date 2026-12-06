@@ -814,3 +814,62 @@ fn a_two_d_noise_puts_the_offset_seed_in_green() {
     let green2 = render_ch(&ctx, &mut comp, &moved, 1);
     assert!(green2 != green, "a new offset reshuffles green");
 }
+
+/// A Curl warp whose `amount` is Shape * 0.05 moves the picture only inside
+/// the shape — built the way a script builds it (Offset first, amount wired
+/// by name, then the mode flipped), on the GPU and the CPU alike.
+#[test]
+fn a_curl_amount_from_a_shape_warps_only_inside_it() {
+    let Some(ctx) = ctx() else { return };
+    let mut comp = Compositor::new(ctx.device.clone(), ctx.queue.clone(), 4);
+    comp.ensure_output(W, H);
+    let mut g = FieldGraph::default();
+    g.nodes.insert(1, fbm(0.1));
+    g.nodes.insert(2, fbm(0.2));
+    g.nodes.insert(
+        3,
+        FieldNode::Shape {
+            kind: engine::field::ShapeKind::Ellipse,
+            center: [0.5, 0.25],
+            size: [0.12, 0.12],
+            feather: 0.01,
+        },
+    );
+    g.nodes.insert(4, FieldNode::Math { op: engine::field::MathOp::Mul, a: 0.0, b: 0.05 });
+    let mut w = FieldNode::Warp { mode: WarpMode::Offset, amount: 0.0 };
+    let at = |w: &FieldNode, n: &str| w.inputs().iter().position(|i| i.name == n).unwrap();
+    g.edges.insert((5, 0), 1);
+    g.edges.insert((5, at(&w, "x")), 2);
+    g.edges.insert((5, at(&w, "amount")), 4);
+    g.edges.insert((4, 0), 3);
+    if let FieldNode::Warp { mode, .. } = &mut w {
+        *mode = WarpMode::Curl;
+    }
+    g.nodes.insert(5, w);
+    g.out = Some(5);
+    let warped = render(&ctx, &mut comp, &comp_of(g.clone()));
+    let mut src = g.clone();
+    src.out = Some(1);
+    let plain = render(&ctx, &mut comp, &comp_of(src));
+    let (mut inside, mut outside) = (0.0f32, 0.0f32);
+    for y in 0..H as usize {
+        for x in 0..W as usize {
+            let p = [(x as f32 + 0.5) / W as f32, (y as f32 + 0.5) / W as f32];
+            let r = ((p[0] - 0.5).powi(2) + (p[1] - 0.25).powi(2)).sqrt();
+            let d = (warped[y * W as usize + x] - plain[y * W as usize + x]).abs();
+            if r > 0.14 {
+                outside = outside.max(d);
+            } else if r < 0.1 {
+                inside = inside.max(d);
+            }
+        }
+    }
+    assert!(outside < 2e-3, "pixels outside the shape moved by {outside}");
+    assert!(inside > 0.05, "the warp did nothing inside the shape ({inside})");
+    for (x, y) in [(128usize, 64usize), (20, 20), (230, 110), (120, 60)] {
+        let p = [(x as f32 + 0.5) / W as f32, (y as f32 + 0.5) / W as f32];
+        let cpu = engine::field::eval_cpu(&g, p, 0.0, 0.0, 1.0);
+        let gpu = warped[y * W as usize + x];
+        assert!((cpu - gpu).abs() < 6e-3, "({x},{y}): cpu {cpu} gpu {gpu}");
+    }
+}
