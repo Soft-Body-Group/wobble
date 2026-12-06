@@ -32,6 +32,7 @@ pub mod lumabands;
 pub mod layerouts;
 pub mod noiseouts;
 pub mod lut;
+pub mod sysfonts;
 pub mod textraster;
 pub mod textfx;
 pub mod textgpu;

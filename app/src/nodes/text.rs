@@ -79,8 +79,11 @@ pub fn label(ch: Channel) -> Option<&'static str> {
     }
 }
 
-/// Sans / mono / a file — the 2dini Text node's font row.
+/// The font rows every text node shares (Text, Burnin, 2dini Text): sans /
+/// mono / an installed family / a file; then the face's style, and a red
+/// line when the font is missing and Sans draws in its place.
 pub fn font_row(ui: &mut egui::Ui, font: &mut TextFont) {
+    use engine::sysfonts;
     ui.horizontal(|ui| {
         ui.add_sized(
             [widgets::LABEL_W, 16.0],
@@ -98,20 +101,152 @@ pub fn font_row(ui: &mut egui::Ui, font: &mut TextFont) {
         {
             *font = TextFont::Mono;
         }
-        let file = matches!(font, TextFont::File(_));
-        let name = if file { font.name() } else { "file…".into() };
+        system_combo(ui, font);
         if ui
-            .selectable_label(file, name)
-            .on_hover_text("a .ttf / .otf on disk")
+            .selectable_label(false, "file…")
+            .on_hover_text("a .ttf / .otf / .ttc on disk")
             .clicked()
         {
             if let Some(p) = crate::filedialog::FileDialog::new()
-                .add_filter("font", &["ttf", "otf", "ttc"])
+                .add_filter("font", &["ttf", "otf", "ttc", "otc"])
                 .pick_file()
             {
-                *font = TextFont::File(p.to_string_lossy().into_owned());
+                let path = p.to_string_lossy().into_owned();
+                let (index, family, style) = engine::geotext::faces_in_file(&path)
+                    .into_iter()
+                    .next()
+                    .unwrap_or((0, String::new(), String::new()));
+                *font = TextFont::Face { family, style, path, index };
             }
         }
+    });
+    style_row(ui, font);
+    // A face whose file moved is found again through the font scan; never
+    // wait for that scan on the UI thread.
+    let moved = match font {
+        TextFont::Face { path, family, .. } => {
+            !family.is_empty() && !engine::paths::expand_home(path).exists()
+        }
+        _ => false,
+    };
+    if moved && sysfonts::list().is_none() {
+        sysfonts::warm();
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        ui.weak("looking for this font among the installed ones…");
+    } else if !engine::geotext::font_loads(font) {
+        ui.colored_label(crate::theme::error(), format!("{} is missing: drawing in sans", font.name()));
+    }
+}
+
+/// The installed families, searchable. Opening it starts the font scan.
+fn system_combo(ui: &mut egui::Ui, font: &mut TextFont) {
+    use engine::sysfonts;
+    let id = ui.id().with("sysfont-search");
+    let shown = match font {
+        TextFont::Face { family, .. } if !family.is_empty() => family.clone(),
+        TextFont::Face { .. } | TextFont::File(_) => font.name(),
+        _ => "installed…".into(),
+    };
+    let on = matches!(font, TextFont::Face { .. } | TextFont::File(_));
+    let text = if on { egui::RichText::new(shown).strong() } else { egui::RichText::new(shown) };
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(text)
+        .width(150.0)
+        .height(360.0)
+        .truncate()
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show_ui(ui, |ui| {
+            sysfonts::warm();
+            let Some(faces) = sysfonts::list() else {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.weak("reading installed fonts…");
+                });
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                return;
+            };
+            let mut query = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_default();
+            let edit = ui.add(egui::TextEdit::singleline(&mut query).hint_text("search").desired_width(200.0));
+            if !edit.has_focus() && query.is_empty() {
+                edit.request_focus();
+            }
+            ui.data_mut(|d| d.insert_temp(id, query.clone()));
+            let q = query.to_lowercase();
+            let current = match font {
+                TextFont::Face { family, .. } => family.clone(),
+                _ => String::new(),
+            };
+            let mut families: Vec<&str> = faces.iter().map(|f| f.family.as_str()).collect();
+            families.dedup();
+            const MAX: usize = 400;
+            let hits: Vec<&str> = families.into_iter().filter(|f| q.is_empty() || f.to_lowercase().contains(&q)).collect();
+            if hits.is_empty() {
+                ui.weak("no installed family matches");
+            }
+            for fam in hits.iter().take(MAX) {
+                if ui.selectable_label(*fam == current.as_str(), *fam).clicked() {
+                    if let Some(f) = sysfonts::find(fam, "Regular") {
+                        *font = TextFont::Face { family: f.family, style: f.style, path: f.path, index: f.index };
+                    }
+                    ui.data_mut(|d| d.remove::<String>(id));
+                    ui.close();
+                }
+            }
+            if hits.len() > MAX {
+                ui.weak(format!("{} more: type to narrow", hits.len() - MAX));
+            }
+        });
+}
+
+/// The face's style: the installed family's styles when it is one, else
+/// the faces of its file (a .ttc's members). Hidden with only one choice.
+fn style_row(ui: &mut egui::Ui, font: &mut TextFont) {
+    let TextFont::Face { family, style, path, index } = font else { return };
+    // (label, family, style, path, index) per choice.
+    type Choice = (String, String, String, String, u32);
+    let installed: Vec<Choice> = engine::sysfonts::list()
+        .map(|all| {
+            all.iter()
+                .filter(|f| !family.is_empty() && f.family == *family)
+                .map(|f| (f.style.clone(), f.family.clone(), f.style.clone(), f.path.clone(), f.index))
+                .collect()
+        })
+        .unwrap_or_default();
+    let choices: Vec<Choice> = if installed.iter().any(|c| c.3 == *path && c.4 == *index) {
+        installed
+    } else {
+        engine::geotext::faces_in_file(path)
+            .into_iter()
+            .map(|(i, fam, st)| {
+                let label = if fam == *family || fam.is_empty() { st.clone() } else { format!("{fam} {st}") };
+                (label, fam, st, path.clone(), i)
+            })
+            .collect()
+    };
+    if choices.len() < 2 {
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.add_sized(
+            [widgets::LABEL_W, 16.0],
+            egui::Label::new(egui::RichText::new("style").small()),
+        );
+        egui::ComboBox::from_id_salt(ui.id().with("font-style"))
+            .selected_text(style.as_str())
+            .width(150.0)
+            .height(360.0)
+            .show_ui(ui, |ui| {
+                for (label, fam, st, p, i) in &choices {
+                    if ui.selectable_label(*p == *path && *i == *index, label).clicked() {
+                        if !fam.is_empty() {
+                            *family = fam.clone();
+                        }
+                        *style = st.clone();
+                        *path = p.clone();
+                        *index = *i;
+                    }
+                }
+            });
     });
 }
 

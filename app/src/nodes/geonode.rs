@@ -232,7 +232,7 @@ pub(crate) fn panel(
             });
         }
         GeoNode::Text { text, font, size, position, align, tracking, leading, rotation, style, fx } => {
-            use engine::geotext::{TextAlign, TextFont};
+            use engine::geotext::TextAlign;
             // A String on the words socket says what is written.
             let words_wired = wired.get(TEXT_WORDS_INPUT).copied().unwrap_or(false);
             ui.add_enabled(
@@ -242,29 +242,7 @@ pub(crate) fn panel(
                     .desired_width(f32::INFINITY),
             )
             .on_disabled_hover_text("from the String wired into the words input");
-            ui.horizontal(|ui| {
-                let mut pick = match font {
-                    TextFont::Sans => 0,
-                    TextFont::Mono => 1,
-                    TextFont::File(_) => 2,
-                };
-                let before = pick;
-                ui.selectable_value(&mut pick, 0, "sans");
-                ui.selectable_value(&mut pick, 1, "mono");
-                if ui.selectable_label(pick == 2, format!("file: {}", if pick == 2 { font.name() } else { "…".into() })).clicked() {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    if let Some(p) = rfd::FileDialog::new().add_filter("font", &["ttf", "otf", "ttc"]).pick_file() {
-                        *font = TextFont::File(p.to_string_lossy().into_owned());
-                    }
-                }
-                if pick != before {
-                    match pick {
-                        0 => *font = TextFont::Sans,
-                        1 => *font = TextFont::Mono,
-                        _ => {}
-                    }
-                }
-            });
+            crate::nodes::text::font_row(ui, font);
             ui.horizontal(|ui| {
                 for a in TextAlign::ALL {
                     ui.selectable_value(align, a, a.name());

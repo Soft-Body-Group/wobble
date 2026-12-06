@@ -4,7 +4,9 @@
 //! and simulates like anything else drawn.
 //!
 //! Faces: the two egui ships with (Ubuntu Light, Hack), already in the
-//! build, or any .ttf/.otf file by path. Curves are flattened to about a
+//! build, any face of a .ttf/.otf/.ttc file, or an installed font picked by
+//! family and style (`crate::sysfonts`). A font that will not load draws in
+//! Sans, and [`font_loads`] says so for the panel. Curves are flattened to about a
 //! third of an output pixel. Kerning comes from the font's `kern` table
 //! where it has one; the advance otherwise.
 
@@ -19,11 +21,28 @@ pub enum TextFont {
     #[default]
     Sans,
     Mono,
-    /// A font file on disk (.ttf / .otf; the first face of a collection).
+    /// A font file on disk, its first face. What comps saved before
+    /// [`TextFont::Face`] hold; new picks are faces.
     File(String),
+    /// One face of a font file: an installed font picked by name, or a
+    /// member of a .ttc. The path is where it was found; when it is not
+    /// there (another machine, a moved font) the installed `family` /
+    /// `style` is used instead, so a comp travels between macOS, Windows
+    /// and Linux on a font all three have.
+    Face { family: String, style: String, path: String, index: u32 },
 }
 
 impl TextFont {
+    /// Says which face, for a cache key.
+    pub fn key(&self) -> String {
+        match self {
+            TextFont::Sans => "sans".into(),
+            TextFont::Mono => "mono".into(),
+            TextFont::File(p) => format!("file:{p}"),
+            TextFont::Face { family, style, path, index } => format!("face:{path}#{index}:{family}:{style}"),
+        }
+    }
+
     pub fn name(&self) -> String {
         match self {
             TextFont::Sans => "sans".into(),
@@ -32,6 +51,10 @@ impl TextFont {
                 .file_name()
                 .map(|f| f.to_string_lossy().into_owned())
                 .unwrap_or_else(|| p.clone()),
+            TextFont::Face { family, style, path, .. } if family.is_empty() => {
+                TextFont::File(path.clone()).name() + if style.is_empty() { "" } else { " " } + style
+            }
+            TextFont::Face { family, style, .. } => format!("{family} {style}"),
         }
     }
 }
@@ -56,22 +79,77 @@ impl TextAlign {
     }
 }
 
-/// A font's bytes: the built-ins borrowed, files read once and kept.
-fn font_bytes(font: &TextFont) -> Option<Arc<Vec<u8>>> {
+/// A file's bytes, read once and kept (`None` kept too).
+fn file_bytes(path: &str) -> Option<Arc<Vec<u8>>> {
     static FILES: OnceLock<Mutex<HashMap<String, Option<Arc<Vec<u8>>>>>> = OnceLock::new();
+    let mut files = FILES.get_or_init(Default::default).lock().ok()?;
+    files
+        .entry(path.to_string())
+        .or_insert_with(|| std::fs::read(crate::paths::expand_home(path)).ok().map(Arc::new))
+        .clone()
+}
+
+fn sans() -> Arc<Vec<u8>> {
     static SANS: OnceLock<Arc<Vec<u8>>> = OnceLock::new();
+    SANS.get_or_init(|| Arc::new(epaint_default_fonts::UBUNTU_LIGHT.to_vec())).clone()
+}
+
+/// A face's bytes and its index in them, if it parses: no fallback.
+fn resolve(font: &TextFont) -> Option<(Arc<Vec<u8>>, u32)> {
     static MONO: OnceLock<Arc<Vec<u8>>> = OnceLock::new();
+    let parses = |b: Arc<Vec<u8>>, i: u32| ttf_parser::Face::parse(&b, i).is_ok().then_some((b, i));
     match font {
-        TextFont::Sans => Some(SANS.get_or_init(|| Arc::new(epaint_default_fonts::UBUNTU_LIGHT.to_vec())).clone()),
-        TextFont::Mono => Some(MONO.get_or_init(|| Arc::new(epaint_default_fonts::HACK_REGULAR.to_vec())).clone()),
-        TextFont::File(path) => {
-            let mut files = FILES.get_or_init(Default::default).lock().ok()?;
-            files
-                .entry(path.clone())
-                .or_insert_with(|| std::fs::read(crate::paths::expand_home(path)).ok().map(Arc::new))
-                .clone()
-        }
+        TextFont::Sans => Some((sans(), 0)),
+        TextFont::Mono => Some((MONO.get_or_init(|| Arc::new(epaint_default_fonts::HACK_REGULAR.to_vec())).clone(), 0)),
+        TextFont::File(path) => parses(file_bytes(path)?, 0),
+        TextFont::Face { family, style, path, index } => file_bytes(path)
+            .and_then(|b| parses(b, *index))
+            .or_else(|| {
+                if family.is_empty() {
+                    return None;
+                }
+                let f = crate::sysfonts::find(family, style)?;
+                parses(file_bytes(&f.path)?, f.index)
+            }),
     }
+}
+
+/// The face to draw `font` with: itself, or Sans when it will not load —
+/// text never vanishes because a font went missing; the panel says so
+/// instead ([`font_loads`]).
+fn font_bytes(font: &TextFont) -> Option<(Arc<Vec<u8>>, u32)> {
+    Some(resolve(font).unwrap_or_else(|| (sans(), 0)))
+}
+
+/// Whether `font` loads as itself rather than falling back to Sans. Reads
+/// the file (once) and, for a moved face, waits for the font scan: call it
+/// from a panel, not per frame of a render.
+pub fn font_loads(font: &TextFont) -> bool {
+    resolve(font).is_some()
+}
+
+/// Every face in a font file: its index, family and style from the name
+/// table. One entry for a .ttf / .otf, several for a .ttc.
+pub fn faces_in_file(path: &str) -> Vec<(u32, String, String)> {
+    let Some(bytes) = file_bytes(path) else { return Vec::new() };
+    let n = ttf_parser::fonts_in_collection(&bytes).unwrap_or(1);
+    (0..n)
+        .filter_map(|i| {
+            let face = ttf_parser::Face::parse(&bytes, i).ok()?;
+            let name = |ids: [u16; 2]| {
+                ids.iter().find_map(|&id| {
+                    face.names()
+                        .into_iter()
+                        .filter(|n| n.name_id == id && n.is_unicode())
+                        .find_map(|n| n.to_string())
+                })
+            };
+            use ttf_parser::name_id::*;
+            let family = name([TYPOGRAPHIC_FAMILY, FAMILY]).unwrap_or_default();
+            let style = name([TYPOGRAPHIC_SUBFAMILY, SUBFAMILY]).unwrap_or_default();
+            Some((i, family, style))
+        })
+        .collect()
 }
 
 /// Collects a glyph's contours, flattening curves, in font units.
@@ -189,8 +267,8 @@ pub struct Measure {
 }
 
 pub fn measure(text: &str, font: &TextFont, tracking: f32) -> Option<Measure> {
-    let bytes = font_bytes(font)?;
-    let face = ttf_parser::Face::parse(&bytes, 0).ok()?;
+    let (bytes, index) = font_bytes(font)?;
+    let face = ttf_parser::Face::parse(&bytes, index).ok()?;
     let upem = face.units_per_em().max(1) as f32;
     let kern = face.tables().kern;
     let mut lines = Vec::new();
@@ -232,8 +310,8 @@ pub struct FaceMetrics {
 }
 
 pub fn face_metrics(font: &TextFont) -> Option<FaceMetrics> {
-    let bytes = font_bytes(font)?;
-    let face = ttf_parser::Face::parse(&bytes, 0).ok()?;
+    let (bytes, index) = font_bytes(font)?;
+    let face = ttf_parser::Face::parse(&bytes, index).ok()?;
     let upem = face.units_per_em().max(1) as f32;
     let ascent = face.ascender() as f32 / upem;
     Some(FaceMetrics {
@@ -248,8 +326,8 @@ pub fn face_metrics(font: &TextFont) -> Option<FaceMetrics> {
 /// the first, or with `kerning` off), in ems. A char the face lacks takes
 /// '?''s glyph, as [`layout`] draws it; one with neither advances 0.
 pub fn advances(font: &TextFont, chars: &[char], kerning: bool) -> Option<Vec<(f32, f32)>> {
-    let bytes = font_bytes(font)?;
-    let face = ttf_parser::Face::parse(&bytes, 0).ok()?;
+    let (bytes, index) = font_bytes(font)?;
+    let face = ttf_parser::Face::parse(&bytes, index).ok()?;
     let upem = face.units_per_em().max(1) as f32;
     let kern = if kerning { face.tables().kern } else { None };
     let mut prev: Option<ttf_parser::GlyphId> = None;
@@ -281,8 +359,8 @@ pub fn advances(font: &TextFont, chars: &[char], kerning: bool) -> Option<Vec<(f
 /// its rings, in reading order. Empty when the font will not load.
 pub fn layout(t: &TextSpec) -> Geometry {
     let mut geo = Geometry::default();
-    let Some(bytes) = font_bytes(t.font) else { return geo };
-    let Ok(face) = ttf_parser::Face::parse(&bytes, 0) else { return geo };
+    let Some((bytes, index)) = font_bytes(t.font) else { return geo };
+    let Ok(face) = ttf_parser::Face::parse(&bytes, index) else { return geo };
     let upem = face.units_per_em().max(1) as f32;
     // Font units -> geo units.
     let k = t.size / upem;
@@ -446,7 +524,9 @@ mod tests {
         let two = layout(&spec("H\nH", &f));
         let ys: Vec<f32> = (0..two.prims.len()).map(|i| two.centroid(i)[1]).collect();
         assert!((ys[1] - ys[0] - 0.12).abs() < 0.003, "leading {:?}", ys);
-        // A missing file draws nothing rather than failing.
-        assert!(layout(&spec("x", &TextFont::File("/no/such/font.ttf".into()))).prims.is_empty());
+        // A missing file draws in Sans, and says so.
+        let gone = TextFont::File("/no/such/font.ttf".into());
+        assert_eq!(layout(&spec("x", &gone)).prims.len(), layout(&spec("x", &TextFont::Sans)).prims.len());
+        assert!(!font_loads(&gone) && font_loads(&TextFont::Sans));
     }
 }

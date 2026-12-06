@@ -143,6 +143,8 @@ fn child_kind(key: &str, ctx: Kind) -> Kind {
         "Lut" => Kind::Lut,
         // A Camera / Card's imported file (`scene3d::Source::File`).
         "File" => Kind::Scene,
+        // A text node's font face (`TextFont::Face`): its `path`.
+        "Face" => Kind::Font,
         _ => ctx,
     }
 }
@@ -605,6 +607,7 @@ mod tests {
             "3": {"kind": {"Geo": {"graph": {"nodes": {"1": {"Text": {"font": {"File": font}}}}}}}},
             "4": {"kind": {"Write": {"path": out, "location": out}}},
             "5": {"kind": {"Camera": {"source": {"File": {"path": "/no/such.usda", "object": ""}}}}},
+            "6": {"kind": {"Text": {"font": {"Face": {"family": "F", "style": "Bold", "path": "/f/y.ttc", "index": 2}}}}},
         }})
     }
 
@@ -619,6 +622,7 @@ mod tests {
                 ("/l/a.cube".to_string(), Kind::Lut),
                 ("/f/x.ttf".to_string(), Kind::Font),
                 ("/no/such.usda".to_string(), Kind::Scene),
+                ("/f/y.ttc".to_string(), Kind::Font),
             ]
         );
     }
@@ -638,7 +642,7 @@ mod tests {
         let mut g = comp(&pattern, &lut.to_string_lossy(), "", "/out");
         let s = scan(&g);
         assert_eq!((s.items.len(), s.files()), (2, 4), "{:?}", s.skipped);
-        assert_eq!(s.skipped.len(), 1, "the missing scene file is reported, not fatal");
+        assert_eq!(s.skipped.len(), 2, "the missing scene file and font face are reported, not fatal: {:?}", s.skipped);
 
         let dst = tmp.join("dst");
         let prog = Progress::default();

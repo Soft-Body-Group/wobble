@@ -866,6 +866,15 @@ node. What must stay true:
 A design-app text block with TextMeshPro-style per-glyph animators and a
 path. README has the user story. What must stay true:
 
+- **Fonts resolve in ONE place: `geotext::resolve`.** Text, Burnin and
+  2dini Text all take a `TextFont`; new picks are `TextFont::Face`
+  (family + style + path + face index, so a .ttc member is the face you
+  picked, not face 0). A missing path is found again by family/style in
+  `sysfonts` (one fontdb scan, on its own thread, started when a picker
+  opens); a font that still will not load draws in Sans and the shared
+  `font_row` says so in red. Never call `sysfonts::find` from the UI
+  thread before `sysfonts::list()` is `Some`: it waits for the scan.
+
 - **The text is a LAYER, never uniforms or topology.** `textfx` lays the
   glyphs out (ems, block space), runs the animators and the path, and
   emits `Instance`s; `textgpu` draws them as quads over a per-font SDF

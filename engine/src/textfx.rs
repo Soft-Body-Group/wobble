@@ -649,11 +649,7 @@ pub struct Atlas {
 }
 
 fn font_key(f: &TextFont) -> String {
-    match f {
-        TextFont::Sans => "sans".into(),
-        TextFont::Mono => "mono".into(),
-        TextFont::File(p) => format!("file:{p}"),
-    }
+    f.key()
 }
 
 fn cell_sdf(font: &TextFont, ch: char) -> Option<Arc<CellSdf>> {
