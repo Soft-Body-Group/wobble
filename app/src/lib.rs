@@ -6262,6 +6262,22 @@ fn build_gfx_with(window: Arc<Window>, ctx: GpuContext, opts: &Options) -> anyho
     if let Some(f) = caps.formats.iter().find(|f| !f.is_srgb()) {
         config.format = *f;
     }
+    // An EDR screen (a Mac's): a half-float swapchain in EXTENDED sRGB, so
+    // the HUD's bright marks (splines) can sit above the picture's white.
+    // Same gamma-encoded values as the unorm path, so egui, the blit and
+    // the ink draw unchanged; only values past 1.0 mean anything new.
+    // Off under test (hermetic captures; WOBBLE_HDR=1 forces it on, to run
+    // a suite on it) and with WOBBLE_SDR set.
+    let hdr_ok = (!opts.any_test() || std::env::var_os("WOBBLE_HDR").is_some())
+        && std::env::var_os("WOBBLE_SDR").is_none();
+    if cfg!(target_os = "macos") && hdr_ok {
+        let f = wgpu::TextureFormat::Rgba16Float;
+        if caps.color_spaces(f).contains(wgpu::SurfaceColorSpaces::EXTENDED_SRGB) {
+            config.format = f;
+            config.color_space = wgpu::SurfaceColorSpace::ExtendedSrgb;
+            log::info!("display: extended-range (EDR) swapchain");
+        }
+    }
     if opts.no_vsync {
         for m in [wgpu::PresentMode::Immediate, wgpu::PresentMode::Mailbox] {
             if caps.present_modes.contains(&m) {
@@ -12100,6 +12116,18 @@ impl Gfx {
         // costs the swapchain its framebuffer-only fast path. Swapped here,
         // before a frame is acquired, because a held frame cannot be
         // reconfigured under.
+        // How far past white the screen can go right now (EDR headroom
+        // moves with brightness and what else is on screen): re-read about
+        // twice a second, only on an extended-range swapchain.
+        {
+            static POLL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            if self.config.color_space == wgpu::SurfaceColorSpace::ExtendedSrgb
+                && POLL.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 30 == 0
+            {
+                let h = self.surface.display_hdr_info(&self.ctx.adapter).tone_map_headroom();
+                ink::set_hdr_headroom(h.unwrap_or(1.0));
+            }
+        }
         let want_copy = self.recorder.recording() || self.shot.wants_copy();
         if self.hosted.is_none() && want_copy != self.config.usage.contains(wgpu::TextureUsages::COPY_SRC) {
             self.config.usage.set(wgpu::TextureUsages::COPY_SRC, want_copy);
@@ -17415,7 +17443,21 @@ impl Gfx {
         if let Some(r) = self.viewer_pie_ui(ui, avail, rect, base, fit) {
             rect = r;
         }
-        if nav.hovered() && v3d.is_none() {
+        // Not just `hovered`: a gizmo mark under a still cursor (the roto
+        // point just laid down, highlighted) unhovers the viewer, and
+        // two-finger pan stopped there. Over the viewer with no other
+        // layer (a window, the graph overlay) on top is enough; the
+        // gizmos' own layer counts as the viewer's.
+        let gizmo_top = egui::LayerId::new(egui::Order::Tooltip, ui.id().with("gizmo-top"));
+        let over_viewer = nav.hovered()
+            || ui.ctx().pointer_hover_pos().is_some_and(|p| {
+                avail.contains(p)
+                    && ui
+                        .ctx()
+                        .layer_id_at(p)
+                        .is_none_or(|l| l == ui.layer_id() || l == gizmo_top)
+            });
+        if over_viewer && v3d.is_none() {
             // Blender's wheel rules: wheel zooms, trackpad fingers PAN,
             // pinch / ctrl zoom, ctrl/shift+wheel pan by axis.
             let w = crate::nav::wheel_nav(ui);

@@ -106,9 +106,12 @@ fn fs(in: VOut) -> @location(0) vec4f {
         // A node's own HUD colour: the blue channel names a palette slot in
         // sixteenths of coverage. It replaces the adaptive pick outright —
         // the point of choosing a colour is that it stays that colour.
+        // Its alpha is a gain: above 1 on an HDR (EDR) surface for marks
+        // that asked to stand brighter than the picture (splines).
         let pal = i32(n.z * 16.0 + 0.5);
         if (pal > 0) {
-            ink = u.palette[min(pal, 16) - 1].rgb;
+            let pc = u.palette[min(pal, 16) - 1];
+            ink = pc.rgb * pc.a;
         }
     }
     return vec4f(ink * cov, cov); // premultiplied
@@ -124,6 +127,24 @@ struct Vertex {
     misc: [f32; 4],
 }
 
+/// The gain bright marks get: 1 on an SDR surface; on an extended-sRGB
+/// (EDR) one, the display's current headroom carried into that space's
+/// gamma-encoded values, capped so a mark never turns into a lamp.
+static HDR_BOOST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
+
+/// Set by the app as the display's headroom changes (`linear` = how many
+/// times SDR white the screen can show right now; 1 on SDR).
+pub fn set_hdr_headroom(linear: f32) {
+    let h = if linear.is_finite() { linear.clamp(1.0, 4.0) } else { 1.0 };
+    // Extended sRGB is gamma encoded: a linear gain of h is ~h^(1/2.2).
+    let g = h.powf(1.0 / 2.2);
+    HDR_BOOST.store(g.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn hdr_boost() -> f32 {
+    f32::from_bits(HDR_BOOST.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 /// How many distinct colours nodes can ask their marks to wear in one
 /// frame: the index is four bits of the vertex colour (`tint_color`), and
 /// zero means the adaptive ink.
@@ -135,8 +156,9 @@ pub const PALETTE: usize = 15;
 #[derive(Default)]
 pub struct InkShapes {
     shapes: Vec<epaint::Shape>,
-    /// The colours handed a slot this frame, display-encoded rgb.
-    palette: Vec<[f32; 3]>,
+    /// The colours handed a slot this frame, display-encoded rgb, and
+    /// whether each may go brighter than white on an HDR display.
+    palette: Vec<([f32; 3], bool)>,
     /// The slot (1-based) plain marks are currently drawn in; 0 = adaptive.
     tint: usize,
 }
@@ -184,14 +206,25 @@ impl InkShapes {
     /// Lane-tinted marks and frost are unaffected. A colour beyond the
     /// `PALETTE` distinct ones a frame can carry falls back to adaptive.
     pub fn set_tint(&mut self, col: Option<[f32; 3]>) {
+        self.set_tint_with(col, false);
+    }
+
+    /// `set_tint`, for marks that should stand BRIGHTER than the picture
+    /// where the display can (an EDR / HDR screen): the colour is lifted
+    /// by [`hdr_boost`]. Exactly `set_tint` on an SDR display.
+    pub fn set_tint_bright(&mut self, col: Option<[f32; 3]>) {
+        self.set_tint_with(col, true);
+    }
+
+    fn set_tint_with(&mut self, col: Option<[f32; 3]>, bright: bool) {
         self.tint = match col {
             None => 0,
             Some(c) => {
                 let c = c.map(|x| if x.is_finite() { x.clamp(0.0, 1.0) } else { 0.0 });
-                match self.palette.iter().position(|p| *p == c) {
+                match self.palette.iter().position(|p| *p == (c, bright)) {
                     Some(i) => i + 1,
                     None if self.palette.len() < PALETTE => {
-                        self.palette.push(c);
+                        self.palette.push((c, bright));
                         self.palette.len()
                     }
                     None => 0,
@@ -204,8 +237,9 @@ impl InkShapes {
     /// black; the sixteenth is never named).
     pub fn palette(&self) -> [[f32; 4]; 16] {
         let mut out = [[0.0; 4]; 16];
-        for (o, c) in out.iter_mut().zip(&self.palette) {
-            *o = [c[0], c[1], c[2], 1.0];
+        let boost = hdr_boost();
+        for (o, (c, bright)) in out.iter_mut().zip(&self.palette) {
+            *o = [c[0], c[1], c[2], if *bright { boost } else { 1.0 }];
         }
         out
     }

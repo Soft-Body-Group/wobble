@@ -354,9 +354,15 @@ impl Blit {
 /// Assemble the blit shader for one view transform. Kept free-standing so the
 /// headless shader-validation test can call it without a surface.
 pub fn wgsl_for(view: &ViewSettings, target_format: wgpu::TextureFormat) -> String {
-    let body = BLIT_WGSL
-        .replace("TRANSFORM", &view.wgsl())
-        .replace("ENCODE", view.encode_expr(target_format.is_srgb()));
+    let enc = view.encode_expr(target_format.is_srgb());
+    // A half-float target is an extended-range (EDR) swapchain: the picture
+    // stays SDR there — only the HUD's bright marks go past white.
+    let enc = if target_format == wgpu::TextureFormat::Rgba16Float {
+        format!("clamp({enc}, vec3f(0.0), vec3f(1.0))")
+    } else {
+        enc.to_string()
+    };
+    let body = BLIT_WGSL.replace("TRANSFORM", &view.wgsl()).replace("ENCODE", &enc);
     format!("{}{}", crate::viewtf::uniform_wgsl(), body)
 }
 

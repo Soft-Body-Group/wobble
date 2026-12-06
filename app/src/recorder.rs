@@ -167,6 +167,8 @@ struct RawFrame {
     data: Vec<u8>,
     row_bytes: usize,
     bgra: bool,
+    /// RGBA16F rows (an HDR surface), made 8-bit on the worker.
+    half: bool,
     t: f64,
     /// Pointer in CROP pixels.
     cursor: Option<[f32; 2]>,
@@ -213,11 +215,16 @@ struct Slot {
     t: f64,
     cursor: Option<[f32; 2]>,
     bgra: bool,
+    /// The copy is RGBA16F (an HDR surface): eight bytes a pixel, turned
+    /// into the 8-bit frame the worker takes when it lands.
+    half: bool,
 }
 
 struct Recording {
     geo: Geometry,
     row_bytes: u32,
+    /// The copy's row pitch when the surface is RGBA16F.
+    row_bytes_half: u32,
     slots: Vec<Slot>,
     started: Instant,
     next_t: f64,
@@ -338,11 +345,14 @@ impl Recorder {
             }
         };
         let row_bytes = (geo.w * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let row_bytes_half =
+            (geo.w * 8).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let slots = (0..IN_FLIGHT)
             .map(|i| Slot {
                 buf: device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some(&format!("rec-readback-{i}")),
-                    size: row_bytes as u64 * geo.h as u64,
+                    // Room for either surface format.
+                    size: row_bytes_half as u64 * geo.h as u64,
                     usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                     mapped_at_creation: false,
                 }),
@@ -350,6 +360,7 @@ impl Recorder {
                 t: 0.0,
                 cursor: None,
                 bgra: true,
+                half: false,
             })
             .collect();
         let shared = Arc::new(Mutex::new(TakeShared::default()));
@@ -365,6 +376,7 @@ impl Recorder {
         self.state = State::Recording(Box::new(Recording {
             geo,
             row_bytes,
+            row_bytes_half,
             slots,
             started: Instant::now(),
             next_t: 0.0,
@@ -432,9 +444,10 @@ impl Recorder {
         if t < rec.next_t {
             return;
         }
-        let bgra = match format {
-            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => true,
-            wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => false,
+        let (bgra, half) = match format {
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => (true, false),
+            wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => (false, false),
+            wgpu::TextureFormat::Rgba16Float => (false, true),
             _ => {
                 rec.paused = true;
                 return;
@@ -463,7 +476,7 @@ impl Recorder {
                 buffer: &slot.buf,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(rec.row_bytes),
+                    bytes_per_row: Some(if half { rec.row_bytes_half } else { rec.row_bytes }),
                     rows_per_image: Some(g.h),
                 },
             },
@@ -471,6 +484,7 @@ impl Recorder {
         );
         slot.t = t;
         slot.bgra = bgra;
+        slot.half = half;
         slot.cursor = cursor_px.map(|[x, y]| [x - g.x as f32, y - g.y as f32]);
         slot.state.store(1, Ordering::Release);
     }
@@ -622,6 +636,22 @@ fn map_recorded(slots: &mut [Slot]) {
     }
 }
 
+/// An RGBA16F readback (an HDR surface: extended sRGB, gamma-encoded) as
+/// 8-bit RGBA rows of `dst_row` bytes. Above-white values clip: a file is
+/// SDR.
+pub(crate) fn half_rows_to_rgba8(data: &[u8], w: u32, h: u32, src_row: u32, dst_row: u32) -> Vec<u8> {
+    let mut out = vec![0u8; dst_row as usize * h as usize];
+    for y in 0..h as usize {
+        let src = &data[y * src_row as usize..];
+        let dst = &mut out[y * dst_row as usize..];
+        for x in 0..(w as usize * 4) {
+            let v = half::f16::from_le_bytes([src[x * 2], src[x * 2 + 1]]).to_f32();
+            dst[x] = (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        }
+    }
+    out
+}
+
 /// Copy landed readbacks out, free the slots, feed the worker in time order.
 fn collect(rec: &mut Recording) {
     let mut landed: Vec<RawFrame> = Vec::new();
@@ -632,7 +662,8 @@ fn collect(rec: &mut Recording) {
                 let data = view.to_vec();
                 drop(view);
                 s.buf.unmap();
-                landed.push(RawFrame { data, row_bytes: rec.row_bytes as usize, bgra: s.bgra, t: s.t, cursor: s.cursor });
+                let row_bytes = if s.half { rec.row_bytes_half } else { rec.row_bytes } as usize;
+                landed.push(RawFrame { data, row_bytes, bgra: s.bgra, half: s.half, t: s.t, cursor: s.cursor });
                 s.state.store(0, Ordering::Release);
             }
             4 => {
@@ -698,7 +729,14 @@ fn thumb(rgba: &[u8], w: u32, h: u32, th: u32) -> (u32, u32, Vec<u8>) {
 fn worker(rx: mpsc::Receiver<Option<RawFrame>>, out: std::fs::File, geo: Geometry, shared: Arc<Mutex<TakeShared>>) {
     let mut out = std::io::BufWriter::with_capacity(1 << 22, out);
     let mut offset = 0u64;
-    while let Ok(Some(raw)) = rx.recv() {
+    while let Ok(Some(mut raw)) = rx.recv() {
+        if raw.half {
+            // Off the UI thread: an HDR surface's half floats to bytes.
+            let row = (geo.w * 4) as usize;
+            raw.data = half_rows_to_rgba8(&raw.data, geo.w, geo.h, raw.row_bytes as u32, row as u32);
+            raw.row_bytes = row;
+            raw.half = false;
+        }
         let rgba = shrink(&raw, &geo);
         let packed = lz4_flex::compress_prepend_size(&rgba);
         if let Err(e) = out.write_all(&packed) {
@@ -1208,7 +1246,7 @@ mod tests {
                 p.copy_from_slice(&[10 * x as u8, 100, 200, 255]); // b g r a
             }
         }
-        let raw = RawFrame { data, row_bytes: 256, bgra: true, t: 0.0, cursor: None };
+        let raw = RawFrame { data, row_bytes: 256, bgra: true, half: false, t: 0.0, cursor: None };
         let out = shrink(&raw, &geo);
         // Left pixel: b = mean(0,10) = 5 -> lands in the blue slot.
         assert_eq!(&out[0..4], &[200, 100, 5, 255]);
@@ -1228,7 +1266,7 @@ mod tests {
         let h = std::thread::spawn(move || worker(rx, out, geo, s2));
         for i in 0..6u8 {
             let data = vec![i * 40; 256 * 48];
-            tx.send(Some(RawFrame { data, row_bytes: 256, bgra: false, t: i as f64 / FPS, cursor: Some([10.0, 10.0]) }))
+            tx.send(Some(RawFrame { data, row_bytes: 256, bgra: false, half: false, t: i as f64 / FPS, cursor: Some([10.0, 10.0]) }))
                 .unwrap();
         }
         tx.send(None).unwrap();
@@ -1330,7 +1368,7 @@ mod tests {
         let hd = std::thread::spawn(move || worker(rx, out, geo, s2));
         for (i, (fw, _, px)) in frames.iter().enumerate() {
             let row = (*fw * 4) as usize;
-            tx.send(Some(RawFrame { data: px.clone(), row_bytes: row, bgra: false, t: i as f64 / 15.0, cursor: None })).unwrap();
+            tx.send(Some(RawFrame { data: px.clone(), row_bytes: row, bgra: false, half: false, t: i as f64 / 15.0, cursor: None })).unwrap();
         }
         tx.send(None).unwrap();
         hd.join().unwrap();

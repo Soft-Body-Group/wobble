@@ -174,7 +174,7 @@ impl Gfx {
             };
             let my_ink = if is_field { node_ink } else { shape_ink(shape_sel) };
             let other_inks: Vec<Option<[f32; 3]>> = others.iter().map(|(k, _)| shape_ink(*k)).collect();
-            ink.set_tint(my_ink);
+            ink.set_tint_bright(my_ink);
             let before_sp = spw.clone();
             let sp = &mut spw;
             let poly = engine::codegen::spline_polyline(sp, [owf, ydiv]);
@@ -259,7 +259,7 @@ impl Gfx {
             // taking the click.
             let mut other_hit: Option<usize> = None;
             for ((k, poly_k), oi) in others.iter().zip(&other_inks) {
-                ink.set_tint(*oi);
+                ink.set_tint_bright(*oi);
                 let m = poly_k.len();
                 for i in 0..m {
                     let a = out_scr(poly_k[i].0);
@@ -274,7 +274,7 @@ impl Gfx {
                     }
                 }
             }
-            ink.set_tint(my_ink);
+            ink.set_tint_bright(my_ink);
             // Pen-tool drawing: a roto shape with no points, or one not yet
             // closed, takes a plain click as a new point at its end; a click
             // on its first point closes it. Until then it renders no matte.

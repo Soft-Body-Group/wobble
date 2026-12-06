@@ -24,6 +24,8 @@ struct Inflight {
     h: u32,
     row_bytes: u32,
     bgra: bool,
+    /// RGBA16F (an HDR surface): eight bytes a pixel.
+    half: bool,
 }
 
 #[derive(Default)]
@@ -83,9 +85,11 @@ impl Shot {
             return;
         }
         self.pending = false;
-        let bgra = match format {
-            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => true,
-            wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => false,
+        let (bgra, half) = match format {
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => (true, false),
+            wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => (false, false),
+            // An HDR surface: converted to 8 bits when it lands.
+            wgpu::TextureFormat::Rgba16Float => (false, true),
             f => {
                 self.note = Some((Err(format!("cannot save a {f:?} window as a PNG")), Instant::now()));
                 return;
@@ -93,7 +97,8 @@ impl Shot {
         };
         let size = texture.size();
         let (w, h) = (size.width, size.height);
-        let row_bytes = (w * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let bpp = if half { 8 } else { 4 };
+        let row_bytes = (w * bpp).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("screenshot-readback"),
             size: row_bytes as u64 * h as u64,
@@ -108,7 +113,7 @@ impl Shot {
             },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
-        self.inflight = Some(Inflight { buf, state: Arc::new(AtomicU32::new(0)), w, h, row_bytes, bgra });
+        self.inflight = Some(Inflight { buf, state: Arc::new(AtomicU32::new(0)), w, h, row_bytes, bgra, half });
     }
 
     /// After the submit that carried the copy.
@@ -142,27 +147,36 @@ impl Shot {
             _ => return true,
         }
         let f = self.inflight.take().expect("checked above");
-        let mut rgb = Vec::with_capacity((f.w * f.h * 3) as usize);
-        {
-            let Ok(data) = f.buf.slice(..).get_mapped_range() else {
+        // Raw bytes out now; turned into RGB on the writer thread (an HDR
+        // surface's half floats cost too much for a redraw).
+        let raw = match f.buf.slice(..).get_mapped_range() {
+            Ok(data) => data.to_vec(),
+            Err(_) => {
                 self.note = Some((Err("the GPU readback failed".into()), Instant::now()));
                 return false;
+            }
+        };
+        f.buf.unmap();
+        let (w, h) = (f.w, f.h);
+        let result = self.result.clone();
+        let (row_bytes, bgra, half) = (f.row_bytes, f.bgra, f.half);
+        let job = move || {
+            let (data, row_bytes) = if half {
+                (super::half_rows_to_rgba8(&raw, w, h, row_bytes, w * 4), w * 4)
+            } else {
+                (raw, row_bytes)
             };
-            for row in data.chunks_exact(f.row_bytes as usize).take(f.h as usize) {
-                for px in row[..(f.w * 4) as usize].chunks_exact(4) {
+            let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+            for row in data.chunks_exact(row_bytes as usize).take(h as usize) {
+                for px in row[..(w * 4) as usize].chunks_exact(4) {
                     // Opaque RGB: the window has no meaningful alpha.
-                    if f.bgra {
+                    if bgra {
                         rgb.extend_from_slice(&[px[2], px[1], px[0]]);
                     } else {
                         rgb.extend_from_slice(&px[..3]);
                     }
                 }
             }
-        }
-        f.buf.unmap();
-        let (w, h) = (f.w, f.h);
-        let result = self.result.clone();
-        let job = move || {
             let r = write_png(w, h, &rgb);
             if let Ok(mut g) = result.lock() {
                 *g = Some(r);
