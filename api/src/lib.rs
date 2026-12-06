@@ -189,7 +189,7 @@ pub fn methods() -> Vec<Method> {
         },
         Method {
             name: "node_types",
-            summary: "Every node type the app can create: its type name (what node_create takes), category, maturity (alpha/beta/production), input count and animatable channels.",
+            summary: "Every node type the app can create: its type name (what node_create takes), category, maturity (alpha/beta/production), input count, animatable channels and 'enums' (each enum field's path in the node's kind, with the values it takes). 'subgraphs' lists the node types inside a Noise / 2dini / SDF / … graph the same way.",
             params: obj(json!({}), &[]),
             mutates: false,
         },
@@ -223,8 +223,11 @@ pub fn methods() -> Vec<Method> {
         },
         Method {
             name: "node_delete",
-            summary: "Remove a node and its wires.",
-            params: obj(json!({ "id": id }), &["id"]),
+            summary: "Remove a node and its wires. With 'inner', remove those nodes from the graph node 'id' holds (a Noise, 2dini, SDF, …) instead, with their wires, without diving in.",
+            params: obj(json!({
+                "id": id,
+                "inner": { "type": "array", "items": { "type": "integer" }, "description": "ids of nodes inside node id's own graph" }
+            }), &["id"]),
             mutates: true,
         },
         Method {
@@ -272,14 +275,15 @@ pub fn methods() -> Vec<Method> {
         },
         Method {
             name: "node_patch",
-            summary: "Edit anything else about a node: 'kind' is merged into its parameter record (the JSON node_get returns — paths, modes, enums, lists; objects merge key by key, anything else replaces), plus its name, bypass and position.",
+            summary: "Edit anything else about a node: 'kind' is merged into its parameter record (the JSON node_get returns — paths, modes, enums, lists; objects merge key by key, null deletes a key, anything else replaces), plus its name, bypass and position. A different enum variant ({\"Math\": {…}} where {\"Fbm\": {…}} was) replaces the old one rather than merging, and a node inside the node's graph changes type that way, starting from the new type's default. ack=true answers {id} instead of the whole node.",
             params: obj(json!({
                 "id": id,
                 "kind": { "type": "object" },
                 "name": { "type": "string" },
                 "bypass": { "type": "boolean" },
                 "x": { "type": "number" },
-                "y": { "type": "number" }
+                "y": { "type": "number" },
+                "ack": { "type": "boolean", "description": "answer just {id}, not the whole node" }
             }), &["id"]),
             mutates: true,
         },
@@ -610,8 +614,11 @@ pub fn methods() -> Vec<Method> {
         },
         Method {
             name: "batch",
-            summary: "Several calls as ONE undo step, in order: calls is [{method, params}, …]. A later call may use a node an earlier one made: the string \"$N\" anywhere in its params is replaced by the id call N returned (0-based). All or nothing: the first error undoes the whole batch and is returned with its index. Not for undo/redo, setup_load, dives or the waiting calls (viewer_capture, pixel_sample, node_run).",
-            params: obj(json!({ "calls": { "type": "array", "items": { "type": "object" } } }), &["calls"]),
+            summary: "Several calls as ONE undo step, in order: calls is [{method, params}, …]. A later call may use a node an earlier one made: the string \"$N\" anywhere in its params is replaced by the id call N returned (0-based). All or nothing: the first error undoes the whole batch and is returned with its index. Not for undo/redo, setup_load, dives or the waiting calls (viewer_capture, pixel_sample, node_run). ack=true answers {ok, ids} (each call's id, or null) instead of every call's full result.",
+            params: obj(json!({
+                "calls": { "type": "array", "items": { "type": "object" } },
+                "ack": { "type": "boolean", "description": "answer {ok, ids}, not every result" }
+            }), &["calls"]),
             mutates: true,
         },
     ]

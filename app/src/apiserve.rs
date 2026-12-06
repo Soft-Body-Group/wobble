@@ -274,7 +274,40 @@ fn type_name(kind: &NodeKind) -> String {
 /// RFC 7386 merge: objects merge key by key, `null` deletes a key, anything
 /// else replaces. The delete is what lets a script switch an enum's variant
 /// in one call: `{"GeoNode": {"Scatter": null, "Noise": {…}}}`.
+#[cfg(test)]
 fn merge(into: &mut Value, patch: &Value) {
+    merge_in(into, patch, None, false);
+}
+
+/// An externally tagged enum value, `{"Fbm": {…}}`: its variant name. Struct
+/// fields are snake_case and node ids digits, so one capitalised key is a
+/// variant.
+fn variant_key(v: &Value) -> Option<&str> {
+    let o = v.as_object()?;
+    let k = o.keys().next().filter(|_| o.len() == 1)?;
+    k.starts_with(|c: char| c.is_ascii_uppercase()).then_some(k.as_str())
+}
+
+/// The default value of a graph node's variant (`{"Math": {…}}`, or a bare
+/// `"Output"`), for a patch that changes a node's type outright.
+type Dflt<'a> = &'a dyn Fn(&str) -> Option<Value>;
+
+/// `merge`, plus: a patch naming ANOTHER variant than the value holds
+/// replaces it instead of merging both into a map with two keys (which no
+/// enum reads). A graph node (`node`: a child of a graph's `nodes`) changing
+/// type starts from its new type's catalog default, so a patch need only
+/// name what differs.
+fn merge_in(into: &mut Value, patch: &Value, dflt: Option<Dflt>, node: bool) {
+    if let Some(want) = variant_key(patch) {
+        let have = match &*into {
+            Value::String(s) if s.starts_with(|c: char| c.is_ascii_uppercase()) => Some(s.as_str()),
+            v => variant_key(v),
+        };
+        if have.is_some_and(|h| h != want) {
+            let fresh = if node { dflt.and_then(|d| d(want)) } else { None };
+            *into = fresh.unwrap_or_else(|| json!({ want: {} }));
+        }
+    }
     match (into, patch) {
         (Value::Object(a), Value::Object(b)) => {
             for (k, v) in b {
@@ -283,7 +316,13 @@ fn merge(into: &mut Value, patch: &Value) {
                     continue;
                 }
                 match a.get_mut(k) {
-                    Some(slot) if v.is_object() => merge(slot, v),
+                    Some(slot) if v.is_object() => {
+                        if k == "nodes" && dflt.is_some() {
+                            merge_nodes(slot, v, dflt);
+                        } else {
+                            merge_in(slot, v, dflt, false);
+                        }
+                    }
                     _ => {
                         a.insert(k.clone(), v.clone());
                     }
@@ -292,6 +331,173 @@ fn merge(into: &mut Value, patch: &Value) {
         }
         (slot, v) => *slot = v.clone(),
     }
+}
+
+/// A graph's `nodes` map: each node patched as a graph node; a new id
+/// starts from its type's default too.
+fn merge_nodes(slot: &mut Value, patch: &Value, dflt: Option<Dflt>) {
+    let (Some(a), Some(b)) = (slot.as_object_mut(), patch.as_object()) else {
+        return merge_in(slot, patch, dflt, false);
+    };
+    for (id, v) in b {
+        if v.is_null() {
+            a.remove(id);
+            continue;
+        }
+        match a.get_mut(id) {
+            Some(n) => merge_in(n, v, dflt, true),
+            None => {
+                let fresh = variant_key(v).and_then(|w| dflt.and_then(|d| d(w)));
+                let n = match fresh {
+                    Some(mut n) => {
+                        merge_in(&mut n, v, dflt, true);
+                        n
+                    }
+                    None => v.clone(),
+                };
+                a.insert(id.clone(), n);
+            }
+        }
+    }
+}
+
+/// After a patch: every graph inside `v` (an object with `nodes` and
+/// `edges`) loses the wires, layout and output of nodes it no longer has,
+/// so `{"nodes": {"3": null}}` deletes node 3 cleanly.
+fn prune_graphs(v: &mut Value) {
+    match v {
+        Value::Object(o) => {
+            let ids: Option<std::collections::HashSet<u64>> = o
+                .get("nodes")
+                .and_then(|n| n.as_object())
+                .filter(|_| o.get("edges").is_some_and(|e| e.is_array()))
+                .map(|n| n.keys().filter_map(|k| k.parse().ok()).collect());
+            if let Some(ids) = ids {
+                if let Some(Value::Array(edges)) = o.get_mut("edges") {
+                    edges.retain(|e| {
+                        let (c, p) = (e.pointer("/0/0").and_then(|x| x.as_u64()), e.get(1).and_then(|x| x.as_u64()));
+                        !matches!((c, p), (Some(c), Some(p)) if !ids.contains(&c) || !ids.contains(&p))
+                    });
+                }
+                if let Some(Value::Object(l)) = o.get_mut("layout") {
+                    l.retain(|k, _| k.parse::<u64>().map_or(true, |k| ids.contains(&k)));
+                }
+                if let Some(out) = o.get_mut("out") {
+                    if out.as_u64().is_some_and(|k| !ids.contains(&k)) {
+                        *out = Value::Null;
+                    }
+                }
+            }
+            o.values_mut().for_each(prune_graphs);
+        }
+        Value::Array(a) => a.iter_mut().for_each(prune_graphs),
+        _ => {}
+    }
+}
+
+/// The sub-graph catalog whose nodes `owner` holds: a Noise's fields, a
+/// 2dini's geometry, … (`subgraph_types`' flags). None for every other node.
+fn owner_cats(owner: &NodeKind) -> Option<(bool, bool, bool, bool, bool, bool)> {
+    Some(match owner {
+        NodeKind::Noise(_) => (true, false, false, false, false, false),
+        NodeKind::Geo(_) => (false, true, false, false, false, false),
+        NodeKind::Sdf(_) => (false, false, true, false, false, false),
+        NodeKind::Particles(_) => (false, false, false, true, false, false),
+        _ => return None,
+    })
+}
+
+/// The default graph node of variant `want`, as a graph's `nodes` stores it
+/// (no `Field` / `GeoNode` / … wrapper): from `owner`'s own catalog first,
+/// then any sub-graph's.
+fn graph_node_default(owner: &NodeKind, want: &str) -> Option<Value> {
+    let all = [
+        (true, false, false, false, false, false),
+        (false, true, false, false, false, false),
+        (false, false, true, false, false, false),
+        (false, false, false, true, false, false),
+        (false, false, false, false, true, false),
+        (false, false, false, false, false, true),
+    ];
+    owner_cats(owner).into_iter().chain(all).find_map(|cats| {
+        editor::node_catalog()
+            .into_iter()
+            .filter(|e| editor::entry_offered(e, cats.0, cats.1, cats.2, cats.3, cats.4, cats.5))
+            .find_map(|e| {
+                let v = serde_json::to_value((e.make)(0)).ok()?;
+                let inner = v.as_object()?.values().next()?.clone();
+                let hit = match &inner {
+                    Value::String(s) => s == want,
+                    o => variant_key(o) == Some(want),
+                };
+                hit.then_some(inner)
+            })
+    })
+}
+
+/// A probe value no enum has a variant for and no serde message quotes oddly.
+const PROBE: &str = "?probe?";
+
+/// Every enum inside a node kind, by dotted path under its first `skip`
+/// segments, with the variants it takes — read from serde itself (each
+/// string, null or single-variant leaf is swapped for a value no enum knows
+/// and the "expected one of …" it is refused with is the list), so a variant
+/// added in code shows up here with nothing else to update. A struct
+/// variant is written `{"Name": {…}}`; a unit one as its bare name.
+fn enum_fields(kind: &NodeKind, skip: usize) -> Map<String, Value> {
+    let mut out = Map::new();
+    let Ok(full) = serde_json::to_value(kind) else { return out };
+    let mut leaves = Vec::new();
+    probe_paths(&full, &mut Vec::new(), skip, &mut leaves);
+    for path in leaves {
+        let mut probe = full.clone();
+        let ptr: String = path.iter().map(|s| format!("/{}", s.replace('~', "~0").replace('/', "~1"))).collect();
+        let Some(slot) = probe.pointer_mut(&ptr) else { continue };
+        *slot = Value::String(PROBE.into());
+        let Err(e) = serde_json::from_value::<NodeKind>(probe) else { continue };
+        if let Some(vs) = expected_variants(&e.to_string()) {
+            out.insert(path[skip..].join("."), json!(vs));
+        }
+    }
+    out
+}
+
+fn probe_paths(v: &Value, path: &mut Vec<String>, skip: usize, out: &mut Vec<Vec<String>>) {
+    let deep = path.len() >= skip;
+    match v {
+        Value::String(_) | Value::Null if deep => out.push(path.clone()),
+        Value::Object(o) => {
+            if deep && !path.is_empty() && variant_key(v).is_some() {
+                out.push(path.clone());
+            }
+            for (k, c) in o {
+                // A node's own graph is listed by `subgraphs`, not here.
+                if k == "graph" {
+                    continue;
+                }
+                path.push(k.clone());
+                probe_paths(c, path, skip, out);
+                path.pop();
+            }
+        }
+        Value::Array(a) => {
+            // One element stands for the list.
+            if let Some(c) = a.first() {
+                path.push("0".into());
+                probe_paths(c, path, skip, out);
+                path.pop();
+            }
+        }
+        _ => {}
+    }
+}
+
+/// serde's "unknown variant `?probe?`, expected one of `A`, `B`" (or
+/// "expected `A` or `B`", or "expected `A`") as the list.
+fn expected_variants(msg: &str) -> Option<Vec<String>> {
+    let rest = msg.strip_prefix(&format!("unknown variant `{PROBE}`, expected "))?;
+    let vs: Vec<String> = rest.split('`').skip(1).step_by(2).map(str::to_string).collect();
+    (!vs.is_empty()).then_some(vs)
 }
 
 /// The catalog the open graph takes, as `editor::offered` reads it: inside
@@ -335,7 +541,11 @@ next_id: <one past the highest id>}. Each node kind is the 'kind' listed below W
 wrapper (GeoNode / Field / SdfNode); a unit variant is a bare string (\"Output\"). A 2dini draws \
 what its Output node's input 0 carries. 2dini GEOMETRY IS IN CANVAS WIDTHS, not pixels: x runs \
 0..1 across the frame, y runs 0..height/width down it (0..0.5625 at 16:9), sizes likewise. \
-When the user has dived into one of these graphs, graph_get/node_create/node_connect work on \
+To change an inner node's type, patch it as the new variant (node_patch on the owner, kind \
+{Noise: {graph: {nodes: {\"3\": {\"Math\": {\"op\": \"Sub\"}}}}}}): it is replaced, starting \
+from that type's default. To delete inner nodes without diving, node_delete {id: <owner>, \
+inner: [<ids>]} (or patch the id to null); their wires go with them. Each type's 'enums' maps \
+a field path to the values it takes. When the user has dived into one of these graphs, graph_get/node_create/node_connect work on \
 its nodes directly (app_info.dive says which), and view_set its Output to see the result.";
 
 /// One sub-graph catalog: each type with its input names and the default
@@ -356,6 +566,8 @@ fn subgraph_types(cats: (bool, bool, bool, bool, bool, bool)) -> Vec<Value> {
                 "type": e.label,
                 "inputs": inputs,
                 "kind": serde_json::to_value(&kind).unwrap_or(Value::Null),
+                // Paths inside the node as a graph's `nodes` stores it.
+                "enums": enum_fields(&kind, 2),
             })
         })
         .collect()
@@ -1047,6 +1259,9 @@ impl Gfx {
             "node_delete" => {
                 let id = need_id(p, "id")?;
                 self.api_exists(id)?;
+                if let Some(inner) = p.get("inner") {
+                    return self.api_delete_inner(id, inner);
+                }
                 self.egraph.remove(id);
                 self.selected.retain(|s| *s != id);
                 self.playback_dirty = true;
@@ -1454,6 +1669,7 @@ impl Gfx {
                     "status": e.status.name(),
                     "inputs": kind.input_count(),
                     "channels": editor::node_channels(&kind).iter().map(|c| c.key()).collect::<Vec<_>>(),
+                    "enums": enum_fields(&kind, 1),
                 })
             })
             .collect();
@@ -1870,7 +2086,14 @@ impl Gfx {
         let kind = match p.get("kind") {
             Some(patch) => {
                 let mut v = serde_json::to_value(&old).map_err(|e| ApiError::app(e.to_string()))?;
-                merge(&mut v, patch);
+                if variant_key(patch).is_some_and(|w| variant_key(&v).is_some_and(|h| h != w)) {
+                    return Err(ApiError::invalid("node_patch cannot change a node's type: delete it and create another"));
+                }
+                // A node INSIDE the graph may change type outright: it starts
+                // from its new type's default.
+                let dflt = |want: &str| graph_node_default(&old, want);
+                merge_in(&mut v, patch, Some(&dflt), false);
+                prune_graphs(&mut v);
                 let k: NodeKind = serde_json::from_value(v)
                     .map_err(|e| ApiError::invalid(format!("kind does not fit this node: {e}")))?;
                 if std::mem::discriminant(&k) != std::mem::discriminant(&old) {
@@ -1910,7 +2133,39 @@ impl Gfx {
             self.load_errors.remove(&id);
             self.load_read(id, &path);
         }
+        if p.get("ack").and_then(|v| v.as_bool()) == Some(true) {
+            return Ok(json!({ "id": id }));
+        }
         self.api_node(id, true)
+    }
+
+    /// `node_delete` with `inner`: remove nodes from the graph a Noise /
+    /// 2dini / SDF / … holds, with their wires, without diving in.
+    fn api_delete_inner(&mut self, id: u64, inner: &Value) -> R {
+        let ids: Vec<u64> = inner
+            .as_array()
+            .map(|a| a.iter().filter_map(|v| v.as_u64()).collect())
+            .or_else(|| inner.as_u64().map(|i| vec![i]))
+            .ok_or_else(|| ApiError::invalid("inner is an inner node id or a list of them"))?;
+        let old = &self.egraph.node(id).expect("checked").kind;
+        let mut v = serde_json::to_value(old).map_err(|e| ApiError::app(e.to_string()))?;
+        fn graph_of(v: &mut Value) -> Option<&mut Map<String, Value>> {
+            let o = v.as_object_mut()?;
+            if o.get("nodes").is_some_and(|n| n.is_object()) && o.get("edges").is_some_and(|e| e.is_array()) {
+                return o.get_mut("nodes")?.as_object_mut();
+            }
+            o.values_mut().find_map(graph_of)
+        }
+        let nodes = graph_of(&mut v).ok_or_else(|| ApiError::invalid(format!("node {id} holds no graph")))?;
+        for i in &ids {
+            if nodes.remove(&i.to_string()).is_none() {
+                return Err(ApiError::invalid(format!("node {id}'s graph has no node {i}")));
+            }
+        }
+        prune_graphs(&mut v);
+        let k: NodeKind = serde_json::from_value(v).map_err(|e| ApiError::app(e.to_string()))?;
+        self.egraph.node_mut(id).expect("checked").kind = k;
+        Ok(json!({ "id": id, "deleted": ids }))
     }
 
     fn api_key_delete(&mut self, p: &Value) -> R {
@@ -2540,6 +2795,10 @@ impl Gfx {
                 }
             }
         }
+        if p.get("ack").and_then(|v| v.as_bool()) == Some(true) {
+            let ids: Vec<Value> = results.iter().map(|r| r.get("id").cloned().unwrap_or(Value::Null)).collect();
+            return Ok(json!({ "ok": true, "ids": ids }));
+        }
         Ok(json!({ "results": results }))
     }
 
@@ -2774,6 +3033,48 @@ mod tests {
         let mut v = json!({"GeoNode": {"Scatter": {"count": 1}}});
         merge(&mut v, &json!({"GeoNode": {"Scatter": null, "Output": {}}}));
         assert_eq!(v, json!({"GeoNode": {"Output": {}}}));
+    }
+
+    /// An inner node patched as another type is replaced (from that type's
+    /// default), not merged into a two-variant map no enum reads.
+    #[test]
+    fn an_inner_node_changes_type_outright() {
+        use engine::field::{FieldNode, MathOp};
+        let owner = (find_entry("Noise", cats_for(None)).unwrap().make)(0);
+        let NodeKind::Noise(mut np) = owner else { panic!("Noise") };
+        let base = NodeKind::Noise(np.clone());
+        let fbm: FieldNode = serde_json::from_value(graph_node_default(&base, "Fbm").expect("Fbm in the catalog")).unwrap();
+        np.graph.nodes.insert(90, fbm);
+        np.graph.nodes.insert(91, FieldNode::Output);
+        np.graph.edges.insert((91, 0), 90);
+        np.graph.layout.insert(90, [0.0, 0.0]);
+        let old = NodeKind::Noise(np);
+        let dflt = |w: &str| graph_node_default(&old, w);
+        let mut v = serde_json::to_value(&old).unwrap();
+        merge_in(&mut v, &json!({"Noise": {"graph": {"nodes": {"90": {"Math": {"op": "Sub"}}}}}}), Some(&dflt), false);
+        let NodeKind::Noise(p) = serde_json::from_value::<NodeKind>(v.clone()).expect("reads") else { panic!() };
+        assert!(matches!(p.graph.nodes[&90], FieldNode::Math { op: MathOp::Sub, .. }), "{:?}", p.graph.nodes[&90]);
+        // Deleting it takes its wires and layout with it.
+        merge_in(&mut v, &json!({"Noise": {"graph": {"nodes": {"90": null}}}}), Some(&dflt), false);
+        prune_graphs(&mut v);
+        let NodeKind::Noise(p) = serde_json::from_value::<NodeKind>(v).expect("reads") else { panic!() };
+        assert!(!p.graph.nodes.contains_key(&90));
+        assert!(!p.graph.edges.values().any(|s| *s == 90) && !p.graph.layout.contains_key(&90));
+    }
+
+    /// node_types' enum lists come from serde, so they track the code.
+    #[test]
+    fn enum_fields_list_the_variants_serde_takes() {
+        let types = subgraph_types(cats_for(Some(crate::DiveKind::Noise)));
+        let math = types.iter().find(|t| t["kind"]["Field"]["Math"].is_object()).expect("Math listed");
+        let ops: Vec<String> = serde_json::from_value(math["enums"]["op"].clone()).expect("op listed");
+        let want: Vec<String> = engine::field::MathOp::ALL
+            .iter()
+            .map(|o| serde_json::to_value(o).unwrap().as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(ops, want);
+        assert_eq!(expected_variants("unknown variant `?probe?`, expected `A` or `B`"), Some(vec!["A".into(), "B".into()]));
+        assert_eq!(expected_variants("invalid type: string"), None);
     }
 
     /// Inside a 2dini, `Noise` and `Transform` mean the 2dini's own nodes.
