@@ -144,8 +144,9 @@ fn a_fountain_sprays_up_and_is_finite() {
     }
     assert!(above > 1.0, "the spray drew: {above}");
     assert!(below < above * 0.1, "launched upwards: {below} vs {above}");
-    // Emission by default: alpha 0.
-    assert!(px.iter().all(|q| q[3] == 0.0));
+    // Coverage by default (alpha 1): lit pixels carry alpha, dark ones none.
+    assert!(px.iter().filter(|q| q[0] + q[1] + q[2] == 0.0).all(|q| q[3] == 0.0));
+    assert!(px.iter().any(|q| q[3] > 0.0), "the light is its own matte");
 }
 
 #[test]
@@ -303,7 +304,10 @@ fn on_a_sphere_loops_cross_the_face_and_the_disc_hides_the_far_side() {
         let px = frame(&ctx, &mut comp, &at(alone(p, w, h), 1.0), w, h);
         dump(if occlude { "corona_sphere" } else { "corona_sphere_through" }, &px, w, h);
         assert!(px.iter().all(|q| q.iter().all(|v| v.is_finite() && *v >= 0.0)));
-        (ring(&px, w, c, r, 0.0, 0.9), ring(&px, w, c, r, 1.05, 3.0))
+        // Outside: from ONE PIXEL past the limb. The disc hides per pixel,
+        // so nothing outside it may go missing — culling whole streaks
+        // whose centre was behind the disc notched the limb.
+        (ring(&px, w, c, r, 0.0, 0.9), ring(&px, w, c, r, 1.0 + 1.0 / r, 3.0))
     };
     let (through, out_a) = face(false);
     let (hidden, out_b) = face(true);

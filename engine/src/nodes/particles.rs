@@ -188,10 +188,12 @@ pub enum ForceKind {
     /// A constant pull along `direction`, `strength` px a frame a frame.
     #[default]
     Gravity,
-    /// Away from `center` (negative pulls in), fading to nothing at
-    /// `radius` (0 = everywhere).
+    /// Away from `center` (negative strength, or `invert`, pulls in),
+    /// fading linearly to nothing at `radius` — its REACH (0 = everywhere,
+    /// at full strength).
     Radial,
-    /// Round `center`, counter-clockwise for a positive strength.
+    /// Round `center`, counter-clockwise for a positive strength
+    /// (`invert`: clockwise); same reach as Radial.
     Vortex,
     /// Velocity lost a frame, as a fraction (`strength`).
     Drag,
@@ -252,7 +254,9 @@ pub struct ForceParams {
     /// 0 = a push (acceleration), 1 = a carry (velocity), between = a mix.
     pub follow: f32,
     pub seed: f32,
-    /// Kill: kill outside the circle instead.
+    /// Radial: pull in instead of pushing out. Vortex: clockwise. Kill:
+    /// kill outside the circle instead. (A sign flip on strength for the
+    /// first two, so it composes with a negative strength.)
     pub invert: bool,
     /// Field lines: particles flow either way along their line, half each.
     pub both_ways: bool,
@@ -340,8 +344,12 @@ impl ForceParams {
         let mut f = ForceParams { kind, ..Default::default() };
         match kind {
             ForceKind::Gravity => f.strength = 0.1,
-            ForceKind::Radial => f.strength = 0.2,
-            ForceKind::Vortex => f.strength = 0.2,
+            // Reach 0 = everywhere: a fresh force acts wherever the
+            // particles are, rather than silently stopping at 300 px.
+            ForceKind::Radial | ForceKind::Vortex => {
+                f.strength = 0.2;
+                f.radius = 0.0;
+            }
             ForceKind::Drag => f.strength = 0.05,
             ForceKind::Turbulence => {
                 f.strength = 2.0;
@@ -488,7 +496,9 @@ pub struct ParticlesParams {
     /// Multiplies every rate and divides every Render's light: more
     /// particles, same exposure.
     pub quality: f32,
-    /// How much of the light counts as alpha (0 = pure emission).
+    /// How much of the light counts as alpha (0 = pure emission, added
+    /// over whatever is under it; 1 = the light's own coverage, so it sits
+    /// OVER a background like any other layer).
     pub alpha: f32,
     pub graph: ParticleGraph,
 }
@@ -504,7 +514,7 @@ impl Default for ParticlesParams {
             preroll: 0.0,
             substeps: 1.0,
             quality: 1.0,
-            alpha: 0.0,
+            alpha: 1.0,
             graph: ParticleGraph::default(),
         }
     }
@@ -723,10 +733,12 @@ impl ParticlesParams {
                 field_charges(f, seed, &mut charges);
             }
             let b = FORCE_BASE + j * FORCE_VEC4S;
+            // Invert is a sign flip for the pushes that have a sign.
+            let flip = f.invert && matches!(f.kind, ForceKind::Radial | ForceKind::Vortex);
             put(&mut sim, b, [
                 f.kind.code(),
                 f32::from_bits(masks[id]),
-                fin(f.strength, -1e5, 1e5),
+                fin(f.strength, -1e5, 1e5) * if flip { -1.0 } else { 1.0 },
                 fin(f.follow, 0.0, 1.0),
             ]);
             put(&mut sim, b + 1, [
@@ -1221,6 +1233,29 @@ mod tests {
         assert_eq!(kind(0), ForceKind::Gravity.code());
         assert_eq!(kind(1), ForceKind::Drag.code());
         assert_eq!(c.renders.len(), 1);
+    }
+
+    /// `invert` flips Radial (pull in) and Vortex (clockwise), and is a
+    /// no-op on the strength of every other kind.
+    #[test]
+    fn invert_flips_the_pushes_that_have_a_sign() {
+        let strength = |kind: ForceKind, invert: bool| {
+            let mut b = Builder::new();
+            let e = b.add(PNode::Emit(EmitParams::default()), [0.0, 0.0]);
+            let f = b.add(PNode::Force(ForceParams { invert, ..ForceParams::of(kind) }), [0.0, 100.0]);
+            let r = b.add(PNode::Render(RenderParams::default()), [0.0, 200.0]);
+            b.wire(e, f, 0);
+            b.wire(f, r, 0);
+            with(b.g).compile(1.0).sim[FORCE_BASE * 4 + 2]
+        };
+        for k in [ForceKind::Radial, ForceKind::Vortex] {
+            assert!(strength(k, false) > 0.0);
+            assert_eq!(strength(k, true), -strength(k, false), "{k:?}");
+        }
+        assert_eq!(strength(ForceKind::Gravity, true), strength(ForceKind::Gravity, false));
+        // A fresh Radial / Vortex reaches everywhere.
+        assert_eq!(ForceParams::of(ForceKind::Radial).radius, 0.0);
+        assert_eq!(ForceParams::of(ForceKind::Vortex).radius, 0.0);
     }
 
     #[test]

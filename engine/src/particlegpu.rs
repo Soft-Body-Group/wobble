@@ -357,6 +357,9 @@ struct VO {
     @location(0) q: vec2f,
     @location(1) @interpolate(flat) col: vec4f,
     @location(2) @interpolate(flat) lw: vec2f,
+    // Layer pixels, for the disc test; 1 when the particle is behind it.
+    @location(3) sp: vec2f,
+    @location(4) @interpolate(flat) behind: f32,
 };
 
 @vertex
@@ -366,6 +369,8 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VO {
     o.q = vec2f(0.0);
     o.col = vec4f(0.0);
     o.lw = vec2f(1.0);
+    o.sp = vec2f(0.0);
+    o.behind = 0.0;
     let p0 = st[1u + 3u * ii];
     let p1 = st[2u + 3u * ii];
     let p2 = st[3u + 3u * ii];
@@ -383,11 +388,6 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VO {
     if (col.w <= 1e-7) { return o; }
     let proxy = ru.v[0].z;
     let p = p0.xy * proxy;
-    // Behind the disc: hidden, with a pixel of edge at the limb.
-    if (ru.v[4].w > 0.5 && p2.x < 0.0) {
-        let dr = length(p - ru.v[5].xy);
-        if (dr < ru.v[5].z) { return o; }
-    }
     let sp = length(p0.zw);
     var along = vec2f(1.0, 0.0);
     if (sp > 1e-5) { along = p0.zw / sp; }
@@ -398,6 +398,14 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VO {
     let hl = len * 0.5 + hw;
     let corner = vec2f(f32(vi & 1u) * 2.0 - 1.0, f32(vi >> 1u) * 2.0 - 1.0);
     let qp = p + along * (corner.x * hl) + across * (corner.y * hw);
+    // Behind the disc: hidden PER PIXEL, so the limb stays a clean circle
+    // (culling whole streaks left notches where they crossed it). A streak
+    // wholly inside the disc is skipped here, before it costs a fragment.
+    if (ru.v[4].w > 0.5 && p2.x < 0.0) {
+        if (length(p - ru.v[5].xy) + length(vec2f(hl, hw)) < ru.v[5].z) { return o; }
+        o.behind = 1.0;
+    }
+    o.sp = qp;
     o.pos = vec4f(qp.x / ru.v[0].x * 2.0 - 1.0, 1.0 - qp.y / ru.v[0].y * 2.0, 0.0, 1.0);
     o.q = vec2f(corner.x * hl, corner.y * 1.5);
     o.col = col;
@@ -408,7 +416,12 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VO {
 @fragment
 fn fs(o: VO) -> @location(0) vec4f {
     let d = max(abs(o.q.x) - o.lw.x * 0.5, 0.0) / o.lw.y;
-    return o.col * exp(-(o.q.y * o.q.y + d * d) * 2.2);
+    var c = o.col * exp(-(o.q.y * o.q.y + d * d) * 2.2);
+    if (o.behind > 0.5) {
+        // One pixel of antialiased edge at the limb.
+        c *= clamp(length(o.sp - ru.v[5].xy) - ru.v[5].z + 0.5, 0.0, 1.0);
+    }
+    return c;
 }
 "#;
 

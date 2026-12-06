@@ -662,7 +662,9 @@ pub fn node_catalog() -> Vec<NodeEntry> {
         e(Source, "Planet", false, |_| NodeKind::Planet(Default::default())),
         e(Source, "Sphere", false, |_| NodeKind::Sphere(Default::default())),
         e(Source, "Plasma", false, |_| NodeKind::Plasma(Default::default())),
-        e(Source, "Particles", false, |_| NodeKind::Particles(Default::default())),
+        e(Source, "Particles", false, |_| {
+            NodeKind::Particles(engine::graph::ParticlesParams { start: comp_start() as f32, ..Default::default() })
+        }),
         e(Source, "Text", false, |_| NodeKind::Text(Default::default())),
         // Words on the text pipe, for a Text's words or a GenAI's prompt.
         // Saved as `Prompt`, its name before the rename.
@@ -1397,6 +1399,20 @@ pub(crate) fn note_playhead(t: u64) {
 
 fn playhead() -> u64 {
     PLAYHEAD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The comp's first frame, noted each UI pass beside the playhead: a new
+/// Particles node starts its simulation there (from frame 1 it replayed a
+/// thousand frames on every edit in a 1001 comp). Only node SEEDING reads
+/// this.
+static COMP_START: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1001);
+
+pub(crate) fn note_comp_start(t: u64) {
+    COMP_START.store(t, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn comp_start() -> u64 {
+    COMP_START.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 #[cfg(test)]

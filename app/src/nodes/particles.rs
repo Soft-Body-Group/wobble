@@ -101,7 +101,7 @@ pub fn panel(ui: &mut egui::Ui, rcx: &mut RowCtx, p: &mut ParticlesParams) -> Op
             }
         }
     });
-    row!("start", p.start, -100.0, 1000.0, "start");
+    row!("start", p.start, 0.0, 2000.0, "start");
     row!("preroll", p.preroll, 0.0, 1000.0, "preroll");
     row!("substeps", p.substeps, 1.0, 8.0, "substeps");
     row!("quality", p.quality, 0.1, 8.0, "quality");
@@ -114,9 +114,12 @@ pub fn panel(ui: &mut egui::Ui, rcx: &mut RowCtx, p: &mut ParticlesParams) -> Op
         c.renders.len(),
         if c.renders.len() == 1 { "" } else { "s" }
     ));
-    ui.weak("simulated on the GPU from `start - preroll`; scrubbing restores the");
+    ui.weak("simulated on the GPU from `start - preroll` (a new node starts on the");
+    ui.weak("comp's first frame): the farther the playhead is past it, the longer");
+    ui.weak("an emitter or force edit takes to re-simulate · scrubbing restores the");
     ui.weak("nearest checkpoint (every 8 frames) and steps forward · quality");
-    ui.weak("multiplies every rate and divides the light, so it is not an exposure");
+    ui.weak("multiplies every rate and divides the light, so it is not an exposure ·");
+    ui.weak("alpha 1 = the light is its own matte (sits over a background), 0 = adds");
     h
 }
 
@@ -169,12 +172,16 @@ pub fn node_panel(ui: &mut egui::Ui, rcx: &mut RowCtx, node: u64, n: &mut PNode,
                 ForceKind::Radial | ForceKind::Vortex => {
                     row!("strength", f.strength, -2.0, 2.0);
                     xy!("centre", f.center);
-                    row!("radius px", f.radius, 0.0, 4000.0);
+                    row!("reach px", f.radius, 0.0, 4000.0);
+                    let flip = if k == ForceKind::Radial { "pull in instead" } else { "clockwise" };
+                    ui.checkbox(&mut f.invert, egui::RichText::new(flip).small());
                     ui.weak(if k == ForceKind::Radial {
-                        "pushes away from the centre (negative pulls in), fading to nothing at the radius (0 = everywhere)"
+                        "pushes away from the centre (negative strength, or the tick, pulls in)"
                     } else {
-                        "spins round the centre, counter-clockwise for a positive strength; radius 0 = everywhere"
+                        "spins round the centre, counter-clockwise for a positive strength"
                     });
+                    ui.weak("full strength at the centre, fading to NOTHING at the reach:");
+                    ui.weak("a particle farther out feels none of it · reach 0 = everywhere, full strength");
                 }
                 ForceKind::Drag => {
                     row!("drag", f.strength, 0.0, 1.0);

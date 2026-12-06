@@ -11995,8 +11995,12 @@ impl Gfx {
             // frame on screen: a seek is satisfied the moment it is made.
             // Left set, `force_display` would stay true forever and anything
             // waiting for a seek to land (the self-tests, the render cache)
-            // would wait for a decode that is never coming.
+            // would wait for a decode that is never coming. The seek itself
+            // is satisfied too: left set, it went stale the moment playback
+            // moved the playhead, and every `viewer_capture` after that
+            // waited out its whole timeout (shown != the stale seek).
             self.force_display = false;
+            self.seek_target = None;
             self.displayed_total = self.displayed_total.wrapping_add(1);
         }
 
@@ -14490,6 +14494,12 @@ impl Gfx {
             let row = &view[y * bpr as usize..y * bpr as usize + (w * 4) as usize];
             rgba[y * w as usize * 4..(y + 1) * w as usize * 4].copy_from_slice(row);
         }
+        // Opaque, as the viewer shows it: the comp's alpha in a PNG made an
+        // emission-only layer (alpha 0) read as solid WHITE in whatever
+        // displayed the capture.
+        for px in rgba.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
         Ok((w, h, rgba))
     }
 
@@ -14571,8 +14581,10 @@ impl Gfx {
         // queued last pass, publish which rows are expressions (`chanexpr`).
         let t = self.eval_tick();
         chanexpr::frame(&ctx, &mut self.egraph, t);
-        // New Freeze / Frame Fix nodes start on the frame on screen.
+        // New Freeze / Frame Fix nodes start on the frame on screen, new
+        // Particles on the comp's first frame.
         editor::note_playhead(t);
+        editor::note_comp_start(self.script_range().0);
 
         // Cost + licence taint for this frame, computed BEFORE anything
         // draws — the node editor, the properties panels and the menubar
