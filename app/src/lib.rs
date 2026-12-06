@@ -339,6 +339,11 @@ struct Prefs {
     /// Shown unless false.
     #[serde(default)]
     hud_keys: Option<bool>,
+    /// On an HDR (EDR) display, spline HUD marks draw brighter than the
+    /// picture. On unless false; `WOBBLE_SDR=1` turns the whole extended
+    /// swapchain off instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hdr_hud: Option<bool>,
     /// The screen recorder's options: area, pointer, mark, GIF, caption.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     recorder: Option<recorder::Opts>,
@@ -12124,7 +12129,12 @@ impl Gfx {
             if self.config.color_space == wgpu::SurfaceColorSpace::ExtendedSrgb
                 && POLL.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 30 == 0
             {
-                let h = self.surface.display_hdr_info(&self.ctx.adapter).tone_map_headroom();
+                // The viewer's "hdr" toggle off: marks stay at white.
+                let h = if self.prefs.hdr_hud.unwrap_or(true) {
+                    self.surface.display_hdr_info(&self.ctx.adapter).tone_map_headroom()
+                } else {
+                    None
+                };
                 ink::set_hdr_headroom(h.unwrap_or(1.0));
             }
         }
@@ -17012,6 +17022,24 @@ impl Gfx {
                 self.prefs.hud_keys = Some(!keys_on);
                 save_prefs(&self.prefs);
             }
+            // Only where the screen can go past white (an EDR swapchain).
+            if self.config.color_space == wgpu::SurfaceColorSpace::ExtendedSrgb {
+                let hdr_on = self.prefs.hdr_hud.unwrap_or(true);
+                if ui
+                    .selectable_label(hdr_on, egui::RichText::new("hdr").small())
+                    .on_hover_text(
+                        "HDR screen: spline lines and points draw brighter than the picture",
+                    )
+                    .clicked()
+                {
+                    self.prefs.hdr_hud = Some(!hdr_on);
+                    save_prefs(&self.prefs);
+                    if hdr_on {
+                        ink::set_hdr_headroom(1.0);
+                    } else {
+                        let h = self.surface.display_hdr_info(&self.ctx.adapter).tone_map_headroom();
+                        ink::set_hdr_headroom(h.unwrap_or(1.0));
+                    }
             let hidden = self.prefs.hud_hide.unwrap_or(false);
             if ui
                 .selectable_label(!hidden, egui::RichText::new("hud").small())
