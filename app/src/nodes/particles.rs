@@ -17,7 +17,7 @@ use egui::{Color32, Painter, Pos2, Stroke};
 use engine::color::{primaries_matrix, Colorspace, Primaries};
 use engine::graph::{NodeKind, PNode, ParticlesParams};
 use engine::nodes::particles::{
-    EmitParams, EmitShape, ForceKind, ForceParams, KillShape, ParticleGraph, RenderParams, PREFIX, PRESETS,
+    EmitParams, EmitShape, ForceKind, ForceParams, KillShape, ParticleGraph, RenderParams, MAX_RAMP, PREFIX, PRESETS,
 };
 
 pub const TILES: usize = 2;
@@ -362,12 +362,20 @@ fn render_panel(ui: &mut egui::Ui, rcx: &mut RowCtx, r: &mut RenderParams, worki
     };
     // Not channels (see the module docs), so the bare slider: ganged, and
     // the slider's own modifier ungangs it for a drag.
-    for (label, v) in [("colour", &mut r.color), ("at death", &mut r.color_end)] {
-        ui.horizontal(|ui| {
-            ui.add_sized([widgets::LABEL_W, 16.0], egui::Label::new(egui::RichText::new(label).small()));
-            let mut gang = true;
-            crate::rgbslider::show(ui, ("prender", rcx.node, label), v, &mut gang, spec(), None, rcx.hud_live);
-        });
+    if r.ramp.is_empty() {
+        for (label, v) in [("colour", &mut r.color), ("at death", &mut r.color_end)] {
+            ui.horizontal(|ui| {
+                ui.add_sized([widgets::LABEL_W, 16.0], egui::Label::new(egui::RichText::new(label).small()));
+                let mut gang = true;
+                crate::rgbslider::show(ui, ("prender", rcx.node, label), v, &mut gang, spec(), None, rcx.hud_live);
+            });
+        }
+        if ui.small_button("colour ramp over life").on_hover_text("more than two colours: stops from birth (0) to death (1)").clicked() {
+            let (a, b) = (r.color, r.color_end);
+            r.ramp = vec![[0.0, a[0], a[1], a[2]], [1.0, b[0], b[1], b[2]]];
+        }
+    } else {
+        ramp_rows(ui, rcx, r, &spec);
     }
     row!("brightness", r.brightness, 0.0, 10.0);
     row!("streak px", r.streak, 0.0, 64.0);
@@ -376,6 +384,11 @@ fn render_panel(ui: &mut egui::Ui, rcx: &mut RowCtx, r: &mut RenderParams, worki
     row!("fade in", r.fade_in, 0.0, 1.0);
     row!("fade out", r.fade_out, 0.0, 1.0);
     row!("vary", r.vary, 0.0, 1.0);
+    for (name, v) in [("size", &mut r.size_life), ("bright", &mut r.bright_life)] {
+        for (k, at) in ["birth", "1/3", "2/3", "death"].iter().enumerate() {
+            row!(&format!("{name} {at}"), v[k], 0.0, 4.0);
+        }
+    }
     ui.checkbox(&mut r.occlude, egui::RichText::new("hide what is behind the disc").small())
         .on_hover_text("for Field Lines on a sphere: particles on the far side, inside the disc's outline, are not drawn");
     if r.occlude {
@@ -384,8 +397,54 @@ fn render_panel(ui: &mut egui::Ui, rcx: &mut RowCtx, r: &mut RenderParams, worki
         row!("disc radius", r.disc_radius, 0.0, 4000.0);
     }
     ui.weak("streaks of light, added up: length = streak + stretch x speed;");
-    ui.weak("the colour runs from birth to death and fades in and out over");
-    ui.weak("those shares of a life");
+    ui.weak("the colour runs from birth to death (or along the ramp) and fades");
+    ui.weak("in and out over those shares of a life · size and bright multiply");
+    ui.weak("the streak and its light at birth, a third, two thirds and death");
+}
+
+/// A Render's colour ramp: a stop a row (position, colour, remove), and
+/// add / back-to-two-colours buttons.
+fn ramp_rows(ui: &mut egui::Ui, rcx: &mut RowCtx, r: &mut RenderParams, spec: &dyn Fn() -> RgbSpec) {
+    let mut drop = None;
+    let count = r.ramp.len();
+    for (i, st) in r.ramp.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.add_sized(
+                [widgets::LABEL_W * 0.5, 16.0],
+                egui::DragValue::new(&mut st[0]).speed(widgets::rated(ui, 0.002)).range(0.0..=1.0).update_while_editing(false),
+            )
+            .on_hover_text("where in the life this stop sits: 0 = birth, 1 = death");
+            let mut c = [st[1], st[2], st[3]];
+            let mut gang = true;
+            crate::rgbslider::show(ui, ("pramp", rcx.node, i), &mut c, &mut gang, spec(), None, rcx.hud_live);
+            [st[1], st[2], st[3]] = c;
+            if count > 2 && ui.small_button("-").on_hover_text("remove this stop").clicked() {
+                drop = Some(i);
+            }
+        });
+    }
+    if let Some(i) = drop {
+        r.ramp.remove(i);
+    }
+    ui.horizontal(|ui| {
+        if r.ramp.len() < MAX_RAMP && ui.small_button("+ stop").clicked() {
+            // Halfway into the widest gap, in the colour already there.
+            let mut s = r.ramp.clone();
+            s.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            let (i, _) = s.windows(2).enumerate().map(|(i, w)| (i, w[1][0] - w[0][0])).fold((0, -1.0), |a, b| if b.1 > a.1 { b } else { a });
+            let (a, b) = (s[i], s[(i + 1).min(s.len() - 1)]);
+            r.ramp.push([0, 1, 2, 3].map(|k| (a[k] + b[k]) * 0.5));
+        }
+        if ui.small_button("two colours").on_hover_text("back to birth -> death").clicked() {
+            let mut s = r.ramp.clone();
+            s.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            if let (Some(a), Some(b)) = (s.first(), s.last()) {
+                r.color = [a[1], a[2], a[3]];
+                r.color_end = [b[1], b[2], b[3]];
+            }
+            r.ramp.clear();
+        }
+    });
 }
 
 /// The graph glyph: a spray of dots off a source.

@@ -64,8 +64,11 @@ pub const FORCE_BASE: usize = EMIT_BASE + EMIT_VEC4S * MAX_EMITTERS;
 pub const CHARGE_BASE: usize = FORCE_BASE + FORCE_VEC4S * MAX_FORCES;
 /// A charge is two vec4s: `(x, y, z, q)` and `(link, -, -, -)`.
 pub const SIM_VEC4S: usize = CHARGE_BASE + 2 * MAX_CHARGES;
-/// vec4s in one Render's uniform.
-pub const RENDER_VEC4S: usize = 6;
+/// vec4s in one Render's uniform: 6 of look, 8 colour-ramp stops, the
+/// size and brightness over life.
+pub const RENDER_VEC4S: usize = 16;
+/// Stops a Render's colour ramp may hold.
+pub const MAX_RAMP: usize = 8;
 
 // ---------------------------------------------------------------------------
 // The inner graph
@@ -453,6 +456,13 @@ pub struct RenderParams {
     pub occlude: bool,
     pub disc_center: [f32; 2],
     pub disc_radius: f32,
+    /// Colour over life: stops `(t, r, g, b)`, t 0 = birth, 1 = death, up
+    /// to `MAX_RAMP`. Empty = `color` -> `color_end`.
+    pub ramp: Vec<[f32; 4]>,
+    /// Size (width and streak) and brightness multipliers over life,
+    /// sampled at t = 0, 1/3, 2/3, 1 and linear between.
+    pub size_life: [f32; 4],
+    pub bright_life: [f32; 4],
 }
 
 impl Default for RenderParams {
@@ -470,6 +480,9 @@ impl Default for RenderParams {
             occlude: false,
             disc_center: [960.0, 540.0],
             disc_radius: 300.0,
+            ramp: Vec::new(),
+            size_life: [1.0; 4],
+            bright_life: [1.0; 4],
         }
     }
 }
@@ -919,6 +932,25 @@ impl ParticlesParams {
             u[20] = fin(r.disc_center[0], -1e6, 1e6) * proxy;
             u[21] = fin(r.disc_center[1], -1e6, 1e6) * proxy;
             u[22] = fin(r.disc_radius, 0.0, 1e6) * proxy;
+            // The ramp, sorted by t, premultiplied by the light like the
+            // two colours.
+            let mut ramp: Vec<[f32; 4]> = r
+                .ramp
+                .iter()
+                .take(MAX_RAMP)
+                .map(|s| {
+                    [fin(s[0], 0.0, 1.0), fin(s[1], -1e6, 1e6) * light, fin(s[2], -1e6, 1e6) * light, fin(s[3], -1e6, 1e6) * light]
+                })
+                .collect();
+            ramp.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            u[23] = ramp.len() as f32;
+            for (k, s) in ramp.iter().enumerate() {
+                u[24 + 4 * k..28 + 4 * k].copy_from_slice(s);
+            }
+            for k in 0..4 {
+                u[56 + k] = fin(r.size_life[k], 0.0, 64.0);
+                u[60 + k] = fin(r.bright_life[k], 0.0, 1e3);
+            }
             renders.push(u);
         }
         Compiled { sim, sim_hash, renders, slots, origin, substeps }
@@ -1261,6 +1293,7 @@ fn corona() -> ParticleGraph {
                 occlude: true,
                 disc_center: c,
                 disc_radius: r,
+                ..Default::default()
             }),
         ],
         0.0,
@@ -1302,6 +1335,15 @@ mod tests {
         assert_ne!(a.compile(1.0).renders, b.compile(1.0).renders);
         // Proxy scales the drawing, never the simulation.
         assert_eq!(a.compile(1.0).sim_hash, a.compile(0.5).sim_hash);
+        // Nor does anything over life.
+        let mut d = a.clone();
+        for n in d.graph.nodes.values_mut() {
+            if let PNode::Render(r) = n {
+                r.ramp = vec![[0.0, 1.0, 0.0, 0.0], [1.0, 0.0, 0.0, 1.0]];
+                r.size_life = [0.0, 2.0, 2.0, 0.0];
+            }
+        }
+        assert_eq!(a.compile(1.0).sim_hash, d.compile(1.0).sim_hash);
         // An emitter edit does.
         let mut c = a.clone();
         if let Some(PNode::Emit(e)) = c.graph.nodes.get_mut(&1) {
@@ -1413,6 +1455,27 @@ mod tests {
         b.g
     }
 
+    /// The ramp is sorted, capped and premultiplied; life curves land in
+    /// their own vec4s.
+    #[test]
+    fn the_ramp_and_life_curves_pack() {
+        let mut p = with(fountain());
+        for n in p.graph.nodes.values_mut() {
+            if let PNode::Render(r) = n {
+                r.ramp = (0..12).rev().map(|k| [k as f32 / 11.0, 1.0, 0.5, 0.25]).collect();
+                r.size_life = [1.0, 2.0, 3.0, 4.0];
+                r.bright_life = [0.5, 0.5, 0.5, 9.0];
+            }
+        }
+        let u = p.compile(1.0).renders[0];
+        let light = u[7];
+        assert_eq!(u[23], MAX_RAMP as f32);
+        let ts: Vec<f32> = (0..MAX_RAMP).map(|k| u[24 + 4 * k]).collect();
+        assert!(ts.windows(2).all(|w| w[0] <= w[1]), "sorted: {ts:?}");
+        assert!((u[25] - light).abs() < 1e-9 && (u[26] - 0.5 * light).abs() < 1e-9);
+        assert_eq!(&u[56..64], &[1.0, 2.0, 3.0, 4.0, 0.5, 0.5, 0.5, 9.0]);
+    }
+
     #[test]
     fn quality_is_not_an_exposure() {
         let a = with(fountain());
@@ -1449,7 +1512,7 @@ mod tests {
         assert_eq!(c.slots, 0);
         // A NaN start clamps to the low end: finite, just early.
         assert!(c.origin == -1_000_000 && c.sim[4].is_finite() && c.sim[5].is_finite());
-        assert!(c.renders.iter().flatten().enumerate().all(|(i, x)| i % 24 == 3 || i % 24 == 17 || x.is_finite()));
+        assert!(c.renders.iter().flatten().enumerate().all(|(i, x)| i % (RENDER_VEC4S * 4) == 3 || i % (RENDER_VEC4S * 4) == 17 || x.is_finite()));
     }
 
     #[test]

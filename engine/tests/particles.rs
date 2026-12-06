@@ -444,6 +444,33 @@ fn a_burst_is_born_whole_on_its_frame() {
     assert!(light(15.0, 40.0) > 1.0);
 }
 
+/// The draw reads the over-life controls: a ramp recolours, zero
+/// brightness or size draws nothing, double brightness doubles the light.
+#[test]
+fn the_ramp_and_life_curves_draw() {
+    let Some(ctx) = ctx() else { return };
+    let mut comp = Compositor::new(ctx.device.clone(), ctx.queue.clone(), 1);
+    let mut look = |f: &dyn Fn(&mut RenderParams)| {
+        let mut g = at(alone(fountain(W, H), W, H), 20.0);
+        if let Some(NodeKind::Particles(p)) = g.nodes.get_mut(&1) {
+            for n in p.graph.nodes.values_mut() {
+                if let PNode::Render(r) = n {
+                    f(r);
+                }
+            }
+        }
+        frame(&ctx, &mut comp, &g, W, H)
+    };
+    let plain = total(&look(&|_| {}));
+    let green = look(&|r| r.ramp = vec![[0.0, 0.0, 1.0, 0.0], [0.5, 0.0, 2.0, 0.0], [1.0, 0.0, 1.0, 0.0]]);
+    assert!(total(&green) > 0.0 && green.iter().all(|q| q[0] == 0.0 && q[2] == 0.0), "the ramp recolours");
+    assert_eq!(total(&look(&|r| r.bright_life = [0.0; 4])), 0.0);
+    assert_eq!(total(&look(&|r| r.size_life = [0.0; 4])), 0.0);
+    let twice = total(&look(&|r| r.bright_life = [2.0; 4]));
+    assert!((twice / plain - 2.0).abs() < 0.02, "{twice} vs {plain}");
+    assert_eq!(comp.particle_layer_state(1).unwrap().1, 0, "a look edit, not a re-simulation");
+}
+
 /// Every preset at frame 90 of a 1920x1080 canvas, for a look.
 #[test]
 #[ignore]

@@ -387,9 +387,21 @@ fn step(@builtin(global_invocation_id) gid: vec3u) {
 }
 "#;
 
+fn draw_wgsl() -> String {
+    format!("const RV: u32 = {RENDER_VEC4S}u;\n{COMMON_WGSL}{DRAW_WGSL}")
+}
+
 const DRAW_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read> st: array<vec4f>;
-struct R { v: array<vec4f, 6> };
+struct R { v: array<vec4f, RV> };
+
+// A multiplier over life, keyed at t = 0, 1/3, 2/3, 1.
+fn life4(v: vec4f, t: f32) -> f32 {
+    let x = clamp(t, 0.0, 1.0) * 3.0;
+    if (x < 1.0) { return mix(v.x, v.y, x); }
+    if (x < 2.0) { return mix(v.y, v.z, x - 1.0); }
+    return mix(v.z, v.w, x - 2.0);
+}
 @group(0) @binding(1) var<uniform> ru: R;
 
 struct VO {
@@ -424,16 +436,30 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VO {
     if (fi > 0.0) { fade *= smoothstep(0.0, 1.0, t / fi); }
     if (fo > 0.0) { fade *= smoothstep(0.0, 1.0, (1.0 - t) / fo); }
     let lr = fract(p1.z * 2.0);
-    let col = mix(ru.v[1], ru.v[2], t) * fade * mix(1.0, 0.12 + lr * lr * lr * 3.2, ru.v[4].z);
+    // Colour over life: the ramp's stops when it has any, else birth ->
+    // death. Both are premultiplied by the light.
+    var rgb = mix(ru.v[1].xyz, ru.v[2].xyz, t);
+    let rn = u32(ru.v[5].w + 0.5);
+    if (rn > 0u) {
+        rgb = ru.v[6].yzw;
+        for (var k = 1u; k < rn; k = k + 1u) {
+            let a = ru.v[5u + k];
+            let b = ru.v[6u + k];
+            if (t >= a.x) { rgb = mix(a.yzw, b.yzw, clamp((t - a.x) / max(b.x - a.x, 1e-5), 0.0, 1.0)); }
+        }
+    }
+    let col = vec4f(rgb, ru.v[1].w) * fade * mix(1.0, 0.12 + lr * lr * lr * 3.2, ru.v[4].z) * life4(ru.v[15], t);
     if (col.w <= 1e-7) { return o; }
+    let sz = life4(ru.v[14], t);
+    if (sz <= 0.0) { return o; }
     let proxy = ru.v[0].z;
     let p = p0.xy * proxy;
     let sp = length(p0.zw);
     var along = vec2f(1.0, 0.0);
     if (sp > 1e-5) { along = p0.zw / sp; }
     let across = vec2f(-along.y, along.x);
-    let len = ru.v[3].x + ru.v[3].y * sp;
-    let w = ru.v[3].z;
+    let len = (ru.v[3].x + ru.v[3].y * sp) * sz;
+    let w = max(ru.v[3].z * sz, 0.35);
     let hw = w * 1.5;
     let hl = len * 0.5 + hw;
     let corner = vec2f(f32(vi & 1u) * 2.0 - 1.0, f32(vi >> 1u) * 2.0 - 1.0);
@@ -563,7 +589,7 @@ impl ParticleRaster {
 
         let dmod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("particles-draw"),
-            source: wgpu::ShaderSource::Wgsl(format!("{COMMON_WGSL}{DRAW_WGSL}").into()),
+            source: wgpu::ShaderSource::Wgsl(draw_wgsl().into()),
         });
         let draw_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("particles-draw"),
@@ -905,6 +931,6 @@ mod tests {
 
     #[test]
     fn draw_wgsl_validates() {
-        validate(&format!("{COMMON_WGSL}{DRAW_WGSL}"));
+        validate(&draw_wgsl());
     }
 }
