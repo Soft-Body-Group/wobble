@@ -11,7 +11,9 @@
 use engine::color::Colorspace;
 use engine::compositor::Compositor;
 use engine::graph::{Graph, NodeKind, PNode, ParticlesParams};
-use engine::nodes::particles::{ForceKind, PRESETS};
+use engine::nodes::particles::{
+    EmitParams, EmitShape, ForceKind, ForceParams, ParticleGraph, RenderParams, PRESETS,
+};
 use engine::timing::GpuTimer;
 use half::f16;
 
@@ -315,6 +317,60 @@ fn on_a_sphere_loops_cross_the_face_and_the_disc_hides_the_far_side() {
     assert!(hidden < through * 0.8, "the far side is hidden: {hidden} vs {through}");
     // Clear of the disc nothing is hidden.
     assert!((out_a - out_b).abs() <= out_a * 1e-3, "{out_a} vs {out_b}");
+}
+
+/// A chain of particle nodes, each into the next's socket 0.
+fn chain(nodes: Vec<PNode>) -> ParticleGraph {
+    let mut g = ParticleGraph { next_id: 1, ..Default::default() };
+    for (i, n) in nodes.into_iter().enumerate() {
+        let id = g.next_id;
+        g.next_id += 1;
+        g.nodes.insert(id, n);
+        g.layout.insert(id, [0.0, i as f32 * 110.0]);
+        if id > 1 {
+            g.edges.insert((id, 0), id - 1);
+        }
+    }
+    g
+}
+
+fn chained(nodes: Vec<PNode>) -> ParticlesParams {
+    ParticlesParams { graph: chain(nodes), start: 0.0, ..Default::default() }
+}
+
+/// A still ring of particles; an Attractor at its centre pulls them in,
+/// where a Kill swallows them, so the ring empties.
+#[test]
+fn an_attractor_pulls_a_ring_in() {
+    let Some(ctx) = ctx() else { return };
+    let c = [W as f32 * 0.5, H as f32 * 0.5];
+    let r = 70.0;
+    let run = |attract: bool| {
+        let mut nodes = vec![PNode::Emit(EmitParams {
+            shape: EmitShape::Ring,
+            center: c,
+            size: [r, r],
+            rate: 200.0,
+            life: 300.0,
+            life_var: 0.0,
+            speed: 0.0,
+            speed_var: 0.0,
+            ..Default::default()
+        })];
+        if attract {
+            nodes.push(PNode::Force(ForceParams { center: c, ..ForceParams::of(ForceKind::Attractor) }));
+        }
+        nodes.push(PNode::Force(ForceParams { center: c, radius: 8.0, ..ForceParams::of(ForceKind::Kill) }));
+        nodes.push(PNode::Render(RenderParams::default()));
+        let mut comp = Compositor::new(ctx.device.clone(), ctx.queue.clone(), 1);
+        let px = frame(&ctx, &mut comp, &at(alone(chained(nodes), W, H), 60.0), W, H);
+        dump(if attract { "attractor" } else { "attractor_off" }, &px, W, H);
+        assert!(px.iter().all(|q| q.iter().all(|v| v.is_finite())));
+        ring(&px, W, c, r, 0.85, 1.15)
+    };
+    let (still, pulled) = (run(false), run(true));
+    assert!(still > 1.0, "the ring drew: {still}");
+    assert!(pulled < still * 0.4, "the particles fell in: {pulled} vs {still}");
 }
 
 /// Every preset at frame 90 of a 1920x1080 canvas, for a look.

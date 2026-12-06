@@ -208,10 +208,15 @@ pub enum ForceKind {
     FieldLines,
     /// Kill what is inside the circle (`invert`: outside it).
     Kill,
+    /// Point gravity toward `center`: full `strength` inside a soft core
+    /// `scale` px across, falling off as 1/r² beyond it; `radius` is the
+    /// reach (0 = everywhere); `invert` pushes away. Appended after Kill:
+    /// a kind's code is its discriminant.
+    Attractor,
 }
 
 impl ForceKind {
-    pub const ALL: [ForceKind; 7] = [
+    pub const ALL: [ForceKind; 8] = [
         ForceKind::Gravity,
         ForceKind::Radial,
         ForceKind::Vortex,
@@ -219,6 +224,7 @@ impl ForceKind {
         ForceKind::Turbulence,
         ForceKind::FieldLines,
         ForceKind::Kill,
+        ForceKind::Attractor,
     ];
 
     pub fn name(self) -> &'static str {
@@ -230,6 +236,7 @@ impl ForceKind {
             ForceKind::Turbulence => "turbulence",
             ForceKind::FieldLines => "field lines",
             ForceKind::Kill => "kill",
+            ForceKind::Attractor => "attractor",
         }
     }
 
@@ -248,15 +255,17 @@ pub struct ForceParams {
     pub direction: f32,
     pub center: [f32; 2],
     pub radius: f32,
-    /// Turbulence: feature size (px) and how fast it evolves.
+    /// Turbulence: feature size (px) and how fast it evolves. Attractor:
+    /// `scale` is the soft core's radius (px).
     pub scale: f32,
     pub speed: f32,
     /// 0 = a push (acceleration), 1 = a carry (velocity), between = a mix.
     pub follow: f32,
     pub seed: f32,
-    /// Radial: pull in instead of pushing out. Vortex: clockwise. Kill:
-    /// kill outside the circle instead. (A sign flip on strength for the
-    /// first two, so it composes with a negative strength.)
+    /// Radial: pull in instead of pushing out. Vortex: clockwise.
+    /// Attractor: push away. Kill: kill outside the circle instead. (A sign
+    /// flip on strength for the first three, so it composes with a
+    /// negative strength.)
     pub invert: bool,
     /// Field lines: particles flow either way along their line, half each.
     pub both_ways: bool,
@@ -357,6 +366,11 @@ impl ForceParams {
             }
             ForceKind::FieldLines => f.strength = 1.5,
             ForceKind::Kill => f.radius = 280.0,
+            ForceKind::Attractor => {
+                f.strength = 0.5;
+                f.radius = 0.0;
+                f.scale = 40.0;
+            }
         }
         f
     }
@@ -446,6 +460,7 @@ impl PNode {
                 ForceKind::Turbulence => "Turbulence",
                 ForceKind::FieldLines => "Field Lines",
                 ForceKind::Kill => "Kill",
+                ForceKind::Attractor => "Attractor",
             },
             PNode::Merge => "Merge",
             PNode::Render(_) => "Render",
@@ -734,7 +749,7 @@ impl ParticlesParams {
             }
             let b = FORCE_BASE + j * FORCE_VEC4S;
             // Invert is a sign flip for the pushes that have a sign.
-            let flip = f.invert && matches!(f.kind, ForceKind::Radial | ForceKind::Vortex);
+            let flip = f.invert && matches!(f.kind, ForceKind::Radial | ForceKind::Vortex | ForceKind::Attractor);
             put(&mut sim, b, [
                 f.kind.code(),
                 f32::from_bits(masks[id]),
@@ -1248,7 +1263,7 @@ mod tests {
             b.wire(f, r, 0);
             with(b.g).compile(1.0).sim[FORCE_BASE * 4 + 2]
         };
-        for k in [ForceKind::Radial, ForceKind::Vortex] {
+        for k in [ForceKind::Radial, ForceKind::Vortex, ForceKind::Attractor] {
             assert!(strength(k, false) > 0.0);
             assert_eq!(strength(k, true), -strength(k, false), "{k:?}");
         }
@@ -1256,6 +1271,11 @@ mod tests {
         // A fresh Radial / Vortex reaches everywhere.
         assert_eq!(ForceParams::of(ForceKind::Radial).radius, 0.0);
         assert_eq!(ForceParams::of(ForceKind::Vortex).radius, 0.0);
+        let a = ForceParams::of(ForceKind::Attractor);
+        assert_eq!((a.radius, a.scale), (0.0, 40.0));
+        // Kill keeps its code: the kernel's if-chain matches on it.
+        assert_eq!(ForceKind::Kill.code(), 6.0);
+        assert_eq!(ForceKind::Attractor.code(), 7.0);
     }
 
     #[test]

@@ -227,6 +227,17 @@ pub fn node_panel(ui: &mut egui::Ui, rcx: &mut RowCtx, node: u64, n: &mut PNode,
                     ui.weak("over a sphere seen from the front — give the Render the same disc and");
                     ui.weak("tick its \"hide what is behind the disc\"");
                 }
+                ForceKind::Attractor => {
+                    row!("strength", f.strength, -2.0, 2.0);
+                    xy!("centre", f.center);
+                    row!("core px", f.scale, 1.0, 2000.0);
+                    row!("reach px", f.radius, 0.0, 4000.0);
+                    ui.checkbox(&mut f.invert, egui::RichText::new("push away instead").small());
+                    ui.weak("point gravity: pulls toward the centre at full strength (px a frame");
+                    ui.weak("a frame) inside the core, weakening as 1/distance² beyond it, so");
+                    ui.weak("particles fall in and swing round · reach 0 = everywhere; put a Kill");
+                    ui.weak("at the centre to swallow what arrives");
+                }
                 ForceKind::Kill => {
                     xy!("centre", f.center);
                     row!("radius px", f.radius, 0.0, 4000.0);

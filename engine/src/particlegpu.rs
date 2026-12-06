@@ -330,6 +330,11 @@ fn step(@builtin(global_invocation_id) gid: vec3u) {
                 } else if (kind == 6u) {
                     let inside = l < fx.w;
                     if (inside != (fz.y > 0.5)) { alive = false; }
+                } else if (kind == 7u) {
+                    // Attractor: full strength inside the soft core,
+                    // 1/r^2 beyond it; same reach as Radial.
+                    let c2 = fy.x * fy.x;
+                    vel -= d / l * str * c2 / (l * l + c2) * fall * dt;
                 }
             }
             pos += (vel + adv) * dt;
