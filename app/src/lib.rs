@@ -335,15 +335,18 @@ struct Prefs {
     /// Hide ALL viewer HUD (manipulators, floating sliders, grade HUDs).
     #[serde(default)]
     hud_hide: Option<bool>,
+    /// Hide the viewer's HUD SLIDERS alone (H): Grade wheels, floating
+    /// sliders, the keyer's panel. The gizmos stay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hud_sliders_hide: Option<bool>,
+    /// Hide the viewer's GIZMOS alone (a V tap): transform, corner pin,
+    /// spline, tracker, 2dini handles. The sliders stay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gizmos_hide: Option<bool>,
     /// The floating hotkey strip a HUD lists its gestures in (`hudkeys`).
     /// Shown unless false.
     #[serde(default)]
     hud_keys: Option<bool>,
-    /// On an HDR (EDR) display, spline HUD marks draw brighter than the
-    /// picture. On unless false; `WOBBLE_SDR=1` turns the whole extended
-    /// swapchain off instead.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    hdr_hud: Option<bool>,
     /// The screen recorder's options: area, pointer, mark, GIF, caption.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     recorder: Option<recorder::Opts>,
@@ -4504,6 +4507,10 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// How long a V may be held and still count as a TAP (toggles gizmos);
+/// longer, it was the ×3 drag rate waiting for a drag.
+const GIZMO_TAP_SECS: f64 = 0.35;
+
 struct Gfx {
     /// EXPERIMENT (hosted.rs): drawn into another app's texture, fed its input.
     hosted: Option<hosted::State>,
@@ -4912,6 +4919,10 @@ struct Gfx {
     testing: bool,
     /// Nodes whose viewer manipulators are pinned (alt-click in the graph).
     gizmo_pinned: Vec<u64>,
+    /// A V press that may yet be a TAP (toggles gizmos): when it went down
+    /// (egui time) and whether it is still clean (no button pressed since).
+    /// V is also the ×3 drag rate, so a hold through a drag is not a tap.
+    gizmo_tap: Option<(f64, bool)>,
     /// Floating on-viewer sliders (ctrl-drag a row out of the panel).
     huds: Vec<widgets::HudSlider>,
     /// Shader-node code buffers and which one's window is open.
@@ -7038,6 +7049,7 @@ fn build_gfx_with(window: Arc<Window>, ctx: GpuContext, opts: &Options) -> anyho
         addons: Default::default(),
         store: Default::default(),
         recorder: recorder::Recorder::new(rec_opts),
+        gizmo_tap: None,
         shot: Default::default(),
         blog: None,
         publish_hint: None,
@@ -12129,12 +12141,7 @@ impl Gfx {
             if self.config.color_space == wgpu::SurfaceColorSpace::ExtendedSrgb
                 && POLL.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 30 == 0
             {
-                // The viewer's "hdr" toggle off: marks stay at white.
-                let h = if self.prefs.hdr_hud.unwrap_or(true) {
-                    self.surface.display_hdr_info(&self.ctx.adapter).tone_map_headroom()
-                } else {
-                    None
-                };
+                let h = self.surface.display_hdr_info(&self.ctx.adapter).tone_map_headroom();
                 ink::set_hdr_headroom(h.unwrap_or(1.0));
             }
         }
@@ -13943,7 +13950,7 @@ impl Gfx {
     /// map's input when its subtree changes (a still map: once), never
     /// during playback; the handles hold the last map until it stops.
     fn refresh_uv_grids(&mut self) {
-        if self.prefs.hud_hide.unwrap_or(false) {
+        if self.prefs.hud_hide.unwrap_or(false) || self.prefs.gizmos_hide.unwrap_or(false) {
             return;
         }
         let Some((ow, oh)) = self.comp.output_size() else { return };
@@ -14810,6 +14817,14 @@ impl Gfx {
         // fire D and F down here mid-gesture. A keys-window CAPTURE owns it
         // the same way — the key being taught must not also act, and that
         // guard holds until the captured key comes back up.
+        // A V that may yet be a gizmo TAP stops being one the moment any
+        // button goes down — checked out here, ahead of the guards below,
+        // so a drag they stand down for (an rgb lane) still spoils it.
+        if ctx.input(|i| i.pointer.any_down() || i.pointer.any_pressed()) {
+            if let Some(t) = self.gizmo_tap.as_mut() {
+                t.1 = false;
+            }
+        }
         if !ctx.egui_wants_keyboard_input()
             && !rgbslider::grabbing(&ctx)
             && !keymap::capturing()
@@ -14831,7 +14846,7 @@ impl Gfx {
                     keymap::pressed(i, Act::ToggleProps),
                     keymap::pressed(i, Act::CurveEditor),
                     keymap::pressed(i, Act::Browse),
-                    keymap::pressed(i, Act::VectorHud),
+                    keymap::pressed(i, Act::HudSliders),
                     keymap::pressed(i, Act::HudOff),
                 )
             });
@@ -15095,11 +15110,36 @@ impl Gfx {
             if vk {
                 self.props_visible = !self.props_visible;
             }
-            // H: the vector HUD — a 2dini's geometry as data over the render.
+            // H: the viewer's HUD sliders (Grade wheels, floating sliders).
             if hk {
-                let on = self.prefs.geo_hud.unwrap_or(true);
-                self.prefs.geo_hud = Some(!on);
+                let hidden = self.prefs.hud_sliders_hide.unwrap_or(false);
+                self.prefs.hud_sliders_hide = Some(!hidden);
                 save_prefs(&self.prefs);
+            }
+            // V TAPPED: the viewer's gizmos. V is also the ×3 drag rate, held
+            // through a value drag, so it toggles only on a release that
+            // comes quickly, with no pointer button pressed while it was
+            // down (a press with a button already down is the rate's too).
+            let (v_down, v_up, button, now) = ctx.input(|i| {
+                (
+                    keymap::pressed(i, Act::GizmosToggle),
+                    keymap::released(i, Act::GizmosToggle),
+                    i.pointer.any_down() || i.pointer.any_pressed(),
+                    i.time,
+                )
+            });
+            if v_down {
+                self.gizmo_tap = Some((now, !button));
+            }
+            if v_up {
+                if let Some((t0, true)) = self.gizmo_tap.take() {
+                    if now - t0 < GIZMO_TAP_SECS {
+                        let hidden = self.prefs.gizmos_hide.unwrap_or(false);
+                        self.prefs.gizmos_hide = Some(!hidden);
+                        save_prefs(&self.prefs);
+                    }
+                }
+                self.gizmo_tap = None;
             }
             // shift+W: every viewer HUD off (manipulators, floating sliders,
             // chips) — the menubar's "hud off", as a key.
@@ -15693,7 +15733,8 @@ impl Gfx {
                                 ("auto (timeline)".into(), "autokey gizmo + property edits"),
                                 (key_of(Act::Browse), "browse for media \u{2014} Load nodes (bin to Loads)"),
                                 (key_of(Act::ToggleProps), "show / hide properties bar"),
-                                (key_of(Act::VectorHud), "viewer: vector HUD \u{2014} a 2dini's geometry as points, orient ticks and outlines (inside one: the selected node's)"),
+                                (key_of(Act::HudSliders), "viewer: show / hide the HUD sliders (Grade wheels, floating sliders)"),
+                                (format!("{} tap", key_of(Act::GizmosToggle)), "viewer: show / hide the gizmos (transform, spline, corner pin\u{2026}); held through a drag it is the \u{00d7}3 rate"),
                                 (key_of(Act::CurveEditor), "toggle the curve editor"),
                                 ("curves: drag key".into(), "move selected keys (frame + value)"),
                                 ("curves: drag bg".into(), "marquee-select keys"),
@@ -16609,6 +16650,7 @@ impl Gfx {
         self.node_editor.focus = Some(id);
         if r.hud {
             self.prefs.hud_hide = Some(false);
+            self.prefs.gizmos_hide = Some(false);
             // Solo: pinned manipulators of other nodes step aside too.
             if !r.add {
                 self.gizmo_pinned.retain(|p| *p == id);
@@ -17022,24 +17064,6 @@ impl Gfx {
                 self.prefs.hud_keys = Some(!keys_on);
                 save_prefs(&self.prefs);
             }
-            // Only where the screen can go past white (an EDR swapchain).
-            if self.config.color_space == wgpu::SurfaceColorSpace::ExtendedSrgb {
-                let hdr_on = self.prefs.hdr_hud.unwrap_or(true);
-                if ui
-                    .selectable_label(hdr_on, egui::RichText::new("hdr").small())
-                    .on_hover_text(
-                        "HDR screen: spline lines and points draw brighter than the picture",
-                    )
-                    .clicked()
-                {
-                    self.prefs.hdr_hud = Some(!hdr_on);
-                    save_prefs(&self.prefs);
-                    if hdr_on {
-                        ink::set_hdr_headroom(1.0);
-                    } else {
-                        let h = self.surface.display_hdr_info(&self.ctx.adapter).tone_map_headroom();
-                        ink::set_hdr_headroom(h.unwrap_or(1.0));
-                    }
             let hidden = self.prefs.hud_hide.unwrap_or(false);
             if ui
                 .selectable_label(!hidden, egui::RichText::new("hud").small())
@@ -17053,17 +17077,32 @@ impl Gfx {
                 save_prefs(&self.prefs);
             }
             self.hud_via_ui(ui);
-            let vectors = self.prefs.geo_hud.unwrap_or(true);
-            if ui
-                .selectable_label(vectors, egui::RichText::new("vectors").small())
-                .on_hover_text(
-                    "vector HUD (H): a 2dini's geometry as points, ticks and outlines\n\
-                     inside a 2dini it shows the SELECTED node's own geometry",
-                )
-                .clicked()
-            {
-                self.prefs.geo_hud = Some(!vectors);
-                save_prefs(&self.prefs);
+            // The two halves of the HUD, each with its key: H the sliders,
+            // a V tap the gizmos (dimmed while the whole HUD is off).
+            for (on, word, tip, act) in [
+                (
+                    !self.prefs.hud_sliders_hide.unwrap_or(false),
+                    "sliders",
+                    "the viewer's HUD sliders: Grade wheels, floating sliders",
+                    keymap::Act::HudSliders,
+                ),
+                (
+                    !self.prefs.gizmos_hide.unwrap_or(false),
+                    "gizmos",
+                    "the viewer's gizmos: transform, corner pin, spline, tracker, 2dini handles (a tap of the key)",
+                    keymap::Act::GizmosToggle,
+                ),
+            ] {
+                let r = ui
+                    .add_enabled_ui(!hidden, |ui| ui.selectable_label(on, egui::RichText::new(word).small()))
+                    .inner;
+                if r.on_hover_text(format!("{tip} \u{00b7} {}", keymap::label(ui.ctx(), act))).clicked() {
+                    match act {
+                        keymap::Act::HudSliders => self.prefs.hud_sliders_hide = Some(on),
+                        _ => self.prefs.gizmos_hide = Some(on),
+                    }
+                    save_prefs(&self.prefs);
+                }
             }
             if ui
                 .button("clear")
@@ -17610,6 +17649,19 @@ impl Gfx {
             self.gizmo_pinned.retain(|id| self.egraph.node(*id).is_some());
             // Only what comes through the inputs picked for it (`via`).
             selected.retain(|id| !self.egraph.hud_blocked(*id));
+            // H hides the sliders, a V tap the gizmos: the sliders take
+            // their own copy of the list, and from here on `selected` and
+            // `hud_hide` speak for the gizmos alone.
+            let slider_selected = if self.prefs.hud_sliders_hide.unwrap_or(false) {
+                Vec::new()
+            } else {
+                selected.clone()
+            };
+            let gizmos_hide = self.prefs.gizmos_hide.unwrap_or(false);
+            if gizmos_hide {
+                selected.clear();
+            }
+            let hud_hide = hud_hide || gizmos_hide;
             // Screen <-> output-pixel conversions for the viewer rect.
             let out_to_pts = |o: egui::Vec2| -> egui::Pos2 {
                 rect.min + egui::vec2(o.x / owf * rect.width(), o.y / ohf * rect.height())
@@ -17991,7 +18043,7 @@ impl Gfx {
 
             self.gizmo_keyer_hud(ui, avail);
 
-            self.gizmo_huds(ui, avail, cur_t, selected, &patch_driven, &mut ink, &mut deferred);
+            self.gizmo_huds(ui, avail, cur_t, slider_selected, &patch_driven, &mut ink, &mut deferred);
             ink.set_tint(None);
 
             self.gizmo_hud_sliders(ui, avail, cur_t, &patch_driven, &mut ink, &mut deferred);

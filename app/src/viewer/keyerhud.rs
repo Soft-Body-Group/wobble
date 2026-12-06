@@ -19,7 +19,10 @@ impl Gfx {
         if let Some(kid) = self.egraph.active_view().filter(|id| {
             matches!(self.egraph.node(*id).map(|n| &n.kind), Some(NodeKind::Keyer(_)))
         }) {
-            if !self.hud.hidden.contains(&kid) && !self.prefs.hud_hide.unwrap_or(false) {
+            if !self.hud.hidden.contains(&kid)
+                && !self.prefs.hud_hide.unwrap_or(false)
+                && !self.prefs.hud_sliders_hide.unwrap_or(false)
+            {
                 let side = 156.0;
                 let off = *self
                     .hud.pos

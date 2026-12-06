@@ -236,7 +236,8 @@ pub enum Act {
     View3dOrbitUp,
     View3dOrbitDown,
     View3dOpposite,
-    VectorHud,
+    HudSliders,
+    GizmosToggle,
     RotoAddPoint,
     RotoRemovePoint,
     RotoDeletePicked,
@@ -676,12 +677,27 @@ pub const DEFS: &[Def] = &[
         Binding::plain(Key::Num9),
         Exact,
     ),
+    // The two halves of the viewer HUD, each on its own key (shift+W is
+    // still all of it at once). H: the sliders — a Grade's wheels, the
+    // floating sliders pulled out of the properties, the keyer's panel.
     def(
-        Act::VectorHud,
-        "viewer.vectors",
-        "vector HUD (a 2dini's geometry as data)",
+        Act::HudSliders,
+        "viewer.hud_sliders",
+        "show / hide the viewer's HUD sliders (Grade wheels, floating sliders)",
         Scope::Viewer,
         Binding::plain(Key::H),
+        Exact,
+    ),
+    // V: the gizmos — transform, corner pin, spline, tracker, 2dini
+    // handles. A TAP: V is also the ×3 drag rate, so a V held through a
+    // drag (or pressed with a button already down) is the rate's, and only
+    // a quick press and release with no button touched toggles.
+    def(
+        Act::GizmosToggle,
+        "viewer.gizmos",
+        "tap: show / hide the viewer's gizmos (held through a drag it is the ×3 rate)",
+        Scope::Viewer,
+        Binding::plain(Key::V),
         Exact,
     ),
     // The roto gizmo's point keys. Adding a point is never a bare click
@@ -2253,7 +2269,7 @@ const FIXED: &[Fixed] = &[
     Fixed { how: "hold Z while dragging", label: "drag rate ×0.01 (finest)", key: Some(Key::Z), mods: Modifiers::NONE },
     Fixed { how: "hold X while dragging", label: "drag rate ×0.1", key: Some(Key::X), mods: Modifiers::NONE },
     Fixed { how: "hold C while dragging", label: "drag rate ×1/3", key: Some(Key::C), mods: Modifiers::NONE },
-    Fixed { how: "hold V while dragging", label: "drag rate ×3", key: Some(Key::V), mods: Modifiers::NONE },
+    Fixed { how: "hold V while dragging", label: "drag rate ×3 (a tap toggles gizmos)", key: Some(Key::V), mods: Modifiers::NONE },
     Fixed { how: "hold B while dragging", label: "drag rate ×10", key: Some(Key::B), mods: Modifiers::NONE },
     Fixed { how: "hold N while dragging", label: "drag rate ×30 (coarsest)", key: Some(Key::N), mods: Modifiers::NONE },
 ];

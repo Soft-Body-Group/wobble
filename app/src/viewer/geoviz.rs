@@ -38,7 +38,7 @@ impl Gfx {
                                 *on = !*on;
                             }
                         };
-                        tog(ui, &mut hud_on, "HUD", "the vector HUD (H)");
+                        tog(ui, &mut hud_on, "HUD", "the vector HUD: the geometry as points, ticks and outlines");
                         ui.separator();
                         tog(ui, &mut viz.points, "pts", "display points");
                         tog(ui, &mut viz.point_nums, "#pt", "display point numbers");

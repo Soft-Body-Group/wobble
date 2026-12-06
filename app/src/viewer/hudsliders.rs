@@ -21,7 +21,7 @@ impl Gfx {
             let frost_op = self.prefs.frost_opacity.unwrap_or(0.96);
             let mut remove: Option<usize> = None;
             for hidx in 0..self.huds.len() {
-                if self.prefs.hud_hide.unwrap_or(false) {
+                if self.prefs.hud_hide.unwrap_or(false) || self.prefs.hud_sliders_hide.unwrap_or(false) {
                     break;
                 }
                 let (node, chans, label, lo, hiv, mut pos, scale, is_rgb, rgb_scale, hgang) = {
