@@ -362,6 +362,9 @@ slots! {
         viewer_bg: "backdrop" = gray(0);
         /// Outline of the comp's frame over the image.
         viewer_frame: "comp frame" = shade(S::border, gray(0x6a));
+        /// A spline / roto shape's outline and points until the shape (or
+        /// its node) picks a colour of its own: solid, bright lime.
+        roto_hud: "roto shape" = rgb(0x9c, 0xff, 0x2e);
         /// The label of the pane a dual view is driving.
         viewer_live: "live pane" = shade(S::timeline_source, rgb(255, 170, 70));
         /// The 3D view's floor grid (a Card or Blend 3D on the viewer).

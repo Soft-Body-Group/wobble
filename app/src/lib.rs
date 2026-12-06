@@ -69,6 +69,7 @@ mod regions;
 mod slide;
 mod report;
 mod whatsnew;
+mod pairslider;
 mod rgbslider;
 mod colorpicker;
 mod dockui;
@@ -5380,6 +5381,18 @@ fn h_mul(a: &H3, b: &H3) -> H3 {
 /// points are unreachable underneath. Switching INTO Bezier seeds any
 /// all-zero shape from the Catmull-Rom tangents, so the mode arrives
 /// looking like the curve it replaces, with handles you can actually grab.
+/// The spline HUD's default colour (theme `roto_hud`), display-encoded as
+/// the ink shader takes it.
+fn roto_default_disp() -> [f32; 3] {
+    let [r, g, b, _] = theme::roto_hud().to_srgba_unmultiplied();
+    [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0]
+}
+
+/// The same, scene-linear, as a colour swatch holds it.
+fn roto_default_lin() -> [f32; 3] {
+    roto_default_disp().map(colorpicker::dec1)
+}
+
 fn seed_bezier_handles(pts: &mut [engine::graph::SplinePoint]) {
     let n = pts.len();
     if n < 3 || pts.iter().any(|q| q.h_in != [0.0, 0.0] || q.h_out != [0.0, 0.0]) {
@@ -18022,6 +18035,12 @@ impl Gfx {
     /// picks light or dark against the footage.
     fn hud_ink(&self, node: u64) -> Option<[f32; 3]> {
         self.egraph.node(node).and_then(|n| n.hud_color).map(colorpicker::enc3)
+    }
+
+    /// A spline's ink: the node's pick, else the solid lime every shape
+    /// starts in (never the adaptive light/dark ink). Display-encoded.
+    fn roto_ink(&self, node: u64) -> [f32; 3] {
+        self.hud_ink(node).unwrap_or_else(roto_default_disp)
     }
 
     /// `hud_ink` as an egui colour, for the labels drawn beside the marks.

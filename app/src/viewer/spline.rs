@@ -163,7 +163,7 @@ impl Gfx {
             };
             // A shape may pick its own viewer colour (the HUD chip's shape
             // rows); otherwise it wears the node's.
-            let node_ink = self.hud_ink(node);
+            let node_ink = Some(self.roto_ink(node));
             let shape_ink = |k: usize| -> Option<[f32; 3]> {
                 match self.egraph.node(node).map(|n| &n.kind) {
                     Some(NodeKind::Spline(a)) => {

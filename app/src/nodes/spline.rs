@@ -148,6 +148,24 @@ pub(crate) fn panel(
                  chain Splines to build a roto out of several \
                  shapes (subtract punches a hole)",
             );
+        // The colour this shape's outline and points draw in, in the
+        // viewer: solid, lime until picked. Right-click puts lime back.
+        let c3 = sp.hud_color.unwrap_or_else(crate::roto_default_lin);
+        let mut v = [c3[0], c3[1], c3[2], 1.0];
+        let r = colorpicker::button_sized(
+            ui,
+            ("spline-hud-ink", node, shape_sel),
+            &mut v,
+            colorpicker::PickSpec::rgb().with_input(widgets::sens_factor, widgets::claim_sens),
+            egui::vec2(14.0, 14.0),
+            "this shape's colour in the viewer · right-click: lime",
+            None,
+        );
+        if r.changed() {
+            sp.hud_color = Some([v[0], v[1], v[2]]);
+        } else if r.secondary_clicked() {
+            sp.hud_color = None;
+        }
     });
     if sp.mode != mode_before && sp.mode == SplineMode::Bezier {
         seed_bezier_handles(&mut sp.points);

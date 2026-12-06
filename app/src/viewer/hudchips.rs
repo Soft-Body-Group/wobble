@@ -93,8 +93,15 @@ impl Gfx {
                                         ui.spacing_mut().item_spacing.x = 3.0;
                                         let n = self.egraph.node(node);
                                         let cur = n.and_then(|n| n.hud_color);
+                                        // A spline's marks are solid lime until
+                                        // it picks; the swatch says so.
+                                        let is_spline = n.is_some_and(|n| is_spline_kind(&n.kind));
                                         let mut v = match cur {
                                             Some(c) => [c[0], c[1], c[2], 1.0],
+                                            None if is_spline => {
+                                                let c = roto_default_lin();
+                                                [c[0], c[1], c[2], 1.0]
+                                            }
                                             None => {
                                                 let col = n
                                                     .map(|n| editor::type_color(&n.kind))
@@ -106,7 +113,9 @@ impl Gfx {
                                         };
                                         let spec = colorpicker::PickSpec::rgb()
                                             .with_input(widgets::sens_factor, widgets::claim_sens);
-                                        let tip = if cur.is_some() {
+                                        let tip = if is_spline {
+                                            "HUD colour · click to pick · right-click: back to lime"
+                                        } else if cur.is_some() {
                                             "HUD colour · click to pick · right-click for the \
                                              adaptive ink"
                                         } else {
@@ -198,19 +207,12 @@ impl Gfx {
                             // colour (falling back to the node's), the name
                             // picking it for editing.
                             let node_c = n.hud_color;
-                            let base = editor::type_color(&n.kind);
                             for (k, c, on) in roto_rows(*id) {
                                 ui.horizontal(|ui| {
                                     ui.add_space(12.0);
                                     ui.spacing_mut().item_spacing.x = 3.0;
-                                    let mut v = match c.or(node_c) {
-                                        Some(c) => [c[0], c[1], c[2], 1.0],
-                                        None => {
-                                            let [r, g, b, _] = base.to_srgba_unmultiplied();
-                                            let d = |x: u8| colorpicker::dec1(x as f32 / 255.0);
-                                            [d(r), d(g), d(b), 1.0]
-                                        }
-                                    };
+                                    let c3 = c.or(node_c).unwrap_or_else(roto_default_lin);
+                                    let mut v = [c3[0], c3[1], c3[2], 1.0];
                                     let spec = colorpicker::PickSpec::rgb()
                                         .with_input(widgets::sens_factor, widgets::claim_sens);
                                     let r = colorpicker::button_sized(
@@ -295,4 +297,15 @@ impl Gfx {
             }
         }
     }
+}
+
+/// The kinds whose viewer HUD is the spline gizmo (solid lime by default).
+fn is_spline_kind(k: &NodeKind) -> bool {
+    matches!(
+        k,
+        NodeKind::Spline(_)
+            | NodeKind::Field(engine::field::FieldNode::Spline { .. })
+            | NodeKind::GeoNode(engine::geo::GeoNode::Spline { .. } | engine::geo::GeoNode::Stroke { .. })
+            | NodeKind::SdfNode(engine::sdf::SdfNode::Spline { .. })
+    )
 }
