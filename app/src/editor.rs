@@ -10750,8 +10750,9 @@ impl NodeEditor {
                         }
                     },
                 }
-                // The socket's NAME, up and to the right at 45 degrees so it
-                // clears both the nodule and its stalk. Only once there is
+                // The socket's NAME at 45 degrees, up-right off a top input
+                // and down-and-away off a side one, so it clears both the
+                // nodule, its stalk and the body. Only once there is
                 // room to read it: zoomed out these would be a hedge of
                 // unreadable text over the graph.
                 if let Some(text) = name {
@@ -10764,29 +10765,48 @@ impl NodeEditor {
                         // harp bar the nodule sits UNDER the slab, so its
                         // name climbs from the slab's TOP edge instead —
                         // otherwise every layer name dies behind the bar.
+                        // A SIDE input (a matte leaning out of the body)
+                        // hangs its name DOWN and AWAY instead: the climb a
+                        // top input uses would run straight back across the
+                        // node.
                         let k = sr * 1.4 + 3.0;
-                        let anchor = match crate::breakout::wide_half(&n.kind) {
-                            Some(h) => {
-                                let gx = view.to_graph(s).x;
-                                view.to_screen(Pos2::new(
-                                    gx,
-                                    np.y - (h.y + 2.0) * sz,
-                                )) + Vec2::new(2.0, -3.0)
-                            }
-                            None => s + Vec2::new(k, -k),
-                        };
+                        let d = (s - stem).normalized();
+                        let harp = crate::breakout::wide_half(&n.kind);
+                        let side =
+                            matches!(bead, Bead::Cup(_)) && harp.is_none() && d.y > -0.5;
                         let galley = painter.layout_no_wrap(
                             text.to_owned(),
                             egui::FontId::proportional(fs.min(15.0)),
                             color.gamma_multiply(0.9),
                         );
+                        let q = std::f32::consts::FRAC_PI_4;
+                        let (anchor, angle) = match harp {
+                            Some(h) => {
+                                let gx = view.to_graph(s).x;
+                                (
+                                    view.to_screen(Pos2::new(gx, np.y - (h.y + 2.0) * sz))
+                                        + Vec2::new(2.0, -3.0),
+                                    -q,
+                                )
+                            }
+                            // Left side: the text ENDS just below-left of the
+                            // nodule and reads up into it, so it hangs
+                            // down-left without turning upside down.
+                            None if side && d.x < 0.0 => {
+                                let w = galley.size().x * std::f32::consts::FRAC_1_SQRT_2;
+                                (s + Vec2::new(-k - w, k + w), -q)
+                            }
+                            // Right side: starts below-right, runs down and away.
+                            None if side => (s + Vec2::new(k, k), q),
+                            None => (s + Vec2::new(k, -k), -q),
+                        };
                         painter.add(
                             egui::epaint::TextShape::new(
                                 anchor,
                                 galley,
                                 color.gamma_multiply(0.9),
                             )
-                            .with_angle(-std::f32::consts::FRAC_PI_4),
+                            .with_angle(angle),
                         );
                     }
                 }
