@@ -377,27 +377,101 @@ pub enum VoronoiMode {
     Ridges,
     /// A flat random value per cell.
     Cell,
+    /// The x of the nearest feature point, in field units: wire it into a
+    /// generator's x socket and every cell samples one point (a mosaic).
+    CellX,
+    /// Its y.
+    CellY,
+    /// F1 with the cell corners rounded off: -k ln(sum exp(-d / k)).
+    Smooth,
 }
 
 impl VoronoiMode {
-    pub const ALL: [VoronoiMode; 4] =
-        [VoronoiMode::F1, VoronoiMode::F2, VoronoiMode::Ridges, VoronoiMode::Cell];
+    pub const ALL: [VoronoiMode; 7] = [
+        VoronoiMode::F1,
+        VoronoiMode::F2,
+        VoronoiMode::Ridges,
+        VoronoiMode::Cell,
+        VoronoiMode::CellX,
+        VoronoiMode::CellY,
+        VoronoiMode::Smooth,
+    ];
     pub fn name(self) -> &'static str {
         match self {
             VoronoiMode::F1 => "f1",
             VoronoiMode::F2 => "f2",
             VoronoiMode::Ridges => "f2 - f1",
             VoronoiMode::Cell => "cell id",
+            VoronoiMode::CellX => "cell x",
+            VoronoiMode::CellY => "cell y",
+            VoronoiMode::Smooth => "smooth f1",
         }
     }
     fn code(self) -> f32 {
+        self as u32 as f32
+    }
+}
+
+/// How a Voronoi measures distance to a feature point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum VoronoiMetric {
+    /// Round cells.
+    #[default]
+    Euclidean,
+    /// |dx| + |dy|: diamond-edged cells.
+    Manhattan,
+    /// max(|dx|, |dy|): square-edged cells.
+    Chebyshev,
+    /// (|dx|^e + |dy|^e)^(1/e): e 1 is Manhattan, 2 Euclidean, large e
+    /// tends to Chebyshev.
+    Minkowski,
+}
+
+impl VoronoiMetric {
+    pub const ALL: [VoronoiMetric; 4] =
+        [VoronoiMetric::Euclidean, VoronoiMetric::Manhattan, VoronoiMetric::Chebyshev, VoronoiMetric::Minkowski];
+    pub fn name(self) -> &'static str {
         match self {
-            VoronoiMode::F1 => 0.0,
-            VoronoiMode::F2 => 1.0,
-            VoronoiMode::Ridges => 2.0,
-            VoronoiMode::Cell => 3.0,
+            VoronoiMetric::Euclidean => "euclidean",
+            VoronoiMetric::Manhattan => "manhattan",
+            VoronoiMetric::Chebyshev => "chebyshev",
+            VoronoiMetric::Minkowski => "minkowski",
         }
     }
+}
+
+/// A Voronoi's distance metric and smooth-mode softness. Uniforms.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+pub struct VoronoiMore {
+    pub metric: VoronoiMetric,
+    /// Minkowski's exponent.
+    pub exponent: f32,
+    /// Smooth f1's softness, in cells: f = -k ln(sum exp(-d / k)).
+    pub smooth: f32,
+}
+
+impl Default for VoronoiMore {
+    fn default() -> Self {
+        VoronoiMore { metric: VoronoiMetric::Euclidean, exponent: 3.0, smooth: 0.1 }
+    }
+}
+
+/// A distance under `metric` (code) for an offset of any length.
+fn metric_len(d: &[f32], metric: f32, e: f32) -> f32 {
+    if metric == 1.0 {
+        return d.iter().map(|x| x.abs()).sum();
+    }
+    if metric == 2.0 {
+        return d.iter().map(|x| x.abs()).fold(0.0, f32::max);
+    }
+    if metric == 3.0 {
+        let e = e.max(0.1);
+        return d.iter().map(|x| x.abs().powf(e)).sum::<f32>().powf(1.0 / e);
+    }
+    d.iter().map(|x| x * x).sum::<f32>().sqrt()
 }
 
 /// What a Math node does with `a` and `b` (and `k`, for the smooth ones).
@@ -846,6 +920,10 @@ pub enum FieldNode {
         seed: f32,
         /// Multiplier on the Noise node's global speed; see `Fbm::speed`.
         speed: f32,
+        /// The distance metric and the smooth mode's softness. Euclidean
+        /// for an older setup.
+        #[cfg_attr(feature = "serde", serde(default))]
+        more: VoronoiMore,
     },
     Math {
         op: MathOp,
@@ -1309,7 +1387,8 @@ impl FieldNode {
             FieldNode::Fbm { .. } => 6,
             // A count, then the keys two to a vec4; the count is a uniform.
             FieldNode::Curve { .. } => 1 + CURVE_KEYS / 2,
-            FieldNode::Voronoi { .. } | FieldNode::Warp { .. } | FieldNode::Shape { .. } | FieldNode::Xform { .. } => 2,
+            FieldNode::Warp { .. } | FieldNode::Shape { .. } | FieldNode::Xform { .. } => 2,
+            FieldNode::Voronoi { .. } => 3,
             // Two headers, then the subdivided outline: points 2 per vec4,
             // feathers 4 per vec4. The COUNT is topology (it moves the slot
             // span); everything else in here is a uniform.
@@ -1448,13 +1527,16 @@ impl FieldNode {
                 put(v, 0, bias);
                 put(v, 1, gain);
             }
-            FieldNode::Voronoi { mode, scale, jitter, seed, speed } => {
+            FieldNode::Voronoi { mode, scale, jitter, seed, speed, more } => {
                 put(v, 0, scale[0]);
                 put(v, 1, scale[1]);
                 put(v, 2, jitter);
                 put(v, 3, seed);
                 put(v, 4, mode.code());
                 put(v, 5, speed);
+                put(v, 8, more.metric as u32 as f32);
+                put(v, 9, more.exponent);
+                put(v, 10, more.smooth);
             }
             FieldNode::Math { op, a, b, k } => {
                 put(v, 0, a);
@@ -1663,19 +1745,38 @@ fn nzf_cell_value(c: vec2f, seed: u32) -> f32 {
 }
 // Worley / cellular: the 3x3 neighbourhood is enough while the jitter stays
 // inside the cell, which is what clamping it to 0..1 guarantees.
-fn nzf_voronoi(p: vec2f, jit: f32, seed: u32, mode: f32, t: f32) -> f32 {
+// A distance under the metric (`metric_len`): euclidean, manhattan,
+// chebyshev, minkowski with exponent `e`.
+fn nzf_metric2(d: vec2f, metric: f32, e: f32) -> f32 {
+    if (metric == 1.0) { return abs(d.x) + abs(d.y); }
+    if (metric == 2.0) { return max(abs(d.x), abs(d.y)); }
+    if (metric == 3.0) {
+        let ee = max(e, 0.1);
+        return pow(pow(abs(d.x), ee) + pow(abs(d.y), ee), 1.0 / ee);
+    }
+    return length(d);
+}
+// `mx` = (metric, exponent, smooth k, -); `sxy` takes a cell centre back to
+// field units.
+fn nzf_voronoi(p: vec2f, jit: f32, seed: u32, mode: f32, t: f32, mx: vec4f, sxy: vec2f) -> f32 {
     let base = floor(p);
     var f1 = 1e9;
     var f2 = 1e9;
     var best = vec2f(0.0);
+    var bestp = vec2f(0.0);
+    var sm = 0.0;
+    let k = max(mx.z, 1e-4);
     for (var j = -1; j <= 1; j++) {
         for (var i = -1; i <= 1; i++) {
             let c = base + vec2f(f32(i), f32(j));
-            let d = distance(p, nzf_cell(c, jit, seed, t));
+            let q = nzf_cell(c, jit, seed, t);
+            let d = nzf_metric2(p - q, mx.x, mx.y);
+            sm += exp(-d / k);
             if (d < f1) {
                 f2 = f1;
                 f1 = d;
                 best = c;
+                bestp = q;
             } else if (d < f2) {
                 f2 = d;
             }
@@ -1684,6 +1785,9 @@ fn nzf_voronoi(p: vec2f, jit: f32, seed: u32, mode: f32, t: f32) -> f32 {
     if (mode == 1.0) { return clamp(f2, 0.0, 1.0); }
     if (mode == 2.0) { return clamp(f2 - f1, 0.0, 1.0); }
     if (mode == 3.0) { return nzf_cell_value(best, seed); }
+    if (mode == 4.0) { return bestp.x * sxy.x; }
+    if (mode == 5.0) { return bestp.y * sxy.y; }
+    if (mode == 6.0) { return clamp(-k * log(max(sm, 1e-30)), 0.0, 1.0); }
     return clamp(f1, 0.0, 1.0);
 }
 // A shape as a mask: signed distance in field units, feathered to
@@ -2339,11 +2443,13 @@ fn emit(
             } else {
                 ("nzf_voronoi", format!("vec2f({pc}.x / sx, {pc}.y / sy)"))
             };
+            let sxy = if sphere.is_some() { "vec3f(sx, sy, sx)" } else { "vec2f(sx, sy)" };
             writeln!(
                 body,
-                "    return {f}({q}, jit, u32(max(sdv, 0.0)), P.v[{}u].x, ({phase}) * P.v[{}u].y);",
+                "    return {f}({q}, jit, u32(max(sdv, 0.0)), P.v[{}u].x, ({phase}) * P.v[{}u].y, P.v[{}u], {sxy});",
                 b + 1,
-                b + 1
+                b + 1,
+                b + 2
             )
             .unwrap();
         }
@@ -2997,23 +3103,38 @@ fn cell_point(c: [f32; 2], jit: f32, seed: u32, t: f32) -> [f32; 2] {
     [c[0] + 0.5 + ox, c[1] + 0.5 + oy]
 }
 
-fn voronoi_cpu(p: [f32; 2], jit: f32, seed: u32, mode: f32, t: f32) -> f32 {
+#[allow(clippy::too_many_arguments)]
+fn voronoi_cpu(p: [f32; 2], jit: f32, seed: u32, mode: f32, t: f32, mx: [f32; 3], sxy: [f32; 2]) -> f32 {
     let base = [p[0].floor(), p[1].floor()];
     let (mut f1, mut f2) = (1e9f32, 1e9f32);
     let mut best = [0.0f32, 0.0];
+    let mut bestp = [0.0f32, 0.0];
+    let mut sm = 0.0f32;
+    let k = mx[2].max(1e-4);
     for j in -1..=1 {
         for i in -1..=1 {
             let c = [base[0] + i as f32, base[1] + j as f32];
             let q = cell_point(c, jit, seed, t);
-            let d = ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt();
+            let d = metric_len(&[p[0] - q[0], p[1] - q[1]], mx[0], mx[1]);
+            sm += (-d / k).exp();
             if d < f1 {
                 f2 = f1;
                 f1 = d;
                 best = c;
+                bestp = q;
             } else if d < f2 {
                 f2 = d;
             }
         }
+    }
+    if mode == 4.0 {
+        return bestp[0] * sxy[0];
+    }
+    if mode == 5.0 {
+        return bestp[1] * sxy[1];
+    }
+    if mode == 6.0 {
+        return (-k * sm.max(1e-30).ln()).clamp(0.0, 1.0);
     }
     if mode == 1.0 {
         return f2.clamp(0.0, 1.0);
@@ -3224,7 +3345,7 @@ pub fn eval_one(
             }
             fbm_cpu(q, octaves, lac, gn, sdv.max(0.0) as u32, mode.code())
         }
-        FieldNode::Voronoi { mode, scale, jitter, seed, speed } => {
+        FieldNode::Voronoi { mode, scale, jitter, seed, speed, more } => {
             let pc = [input(4, p, sd).unwrap_or(p[0]), input(5, p, sd).unwrap_or(p[1])];
             let sx = arg!(0, p, scale[0]).abs().max(1e-5);
             let sy = arg!(1, p, scale[1]).abs().max(1e-5);
@@ -3236,6 +3357,8 @@ pub fn eval_one(
                 sdv.max(0.0) as u32,
                 mode.code(),
                 phase * speed,
+                [more.metric as u32 as f32, more.exponent, more.smooth],
+                [sx, sy],
             )
         }
         FieldNode::Math { op, a, b, k } => math_k_cpu(arg!(0, p, a), arg!(1, p, b), arg!(2, p, k), op),
@@ -3679,7 +3802,7 @@ mod coord_tests {
     fn coordinate_sockets_replace_the_pixel() {
         for gen in [
             FieldNode::default(),
-            FieldNode::Voronoi { mode: VoronoiMode::F1, scale: [0.1, 0.1], jitter: 0.8, seed: 1.0, speed: 1.0 },
+            FieldNode::Voronoi { mode: VoronoiMode::F1, scale: [0.1, 0.1], jitter: 0.8, seed: 1.0, speed: 1.0, more: Default::default() },
         ] {
             let (xi, yi) = match gen {
                 FieldNode::Fbm { .. } => (8, 9),
@@ -3959,5 +4082,58 @@ mod shaping_tests {
         assert_eq!(ramp_cpu(&s, -1.0), [0.0, 0.0, 1.0]);
         assert_eq!(ramp_cpu(&s, 2.0), [1.0, 0.0, 0.0]);
         assert_eq!(ramp_cpu(&s, 0.5), [0.5, 0.0, 0.5]);
+    }
+}
+
+#[cfg(test)]
+mod voronoi_tests {
+    use super::*;
+
+    fn vor(mode: VoronoiMode, metric: VoronoiMetric) -> FieldGraph {
+        let mut g = FieldGraph::default();
+        g.nodes.insert(
+            1,
+            FieldNode::Voronoi {
+                mode,
+                scale: [0.1, 0.1],
+                jitter: 0.9,
+                seed: 4.0,
+                speed: 1.0,
+                more: VoronoiMore { metric, exponent: 3.0, smooth: 0.05 },
+            },
+        );
+        g.out = Some(1);
+        g
+    }
+
+    #[test]
+    fn the_metrics_measure_as_named() {
+        let d = [0.3f32, -0.4];
+        assert!((metric_len(&d, 0.0, 3.0) - 0.5).abs() < 1e-6);
+        assert!((metric_len(&d, 1.0, 3.0) - 0.7).abs() < 1e-6);
+        assert!((metric_len(&d, 2.0, 3.0) - 0.4).abs() < 1e-6);
+        assert!((metric_len(&d, 3.0, 2.0) - 0.5).abs() < 1e-5, "minkowski 2 is euclidean");
+        assert!((metric_len(&d, 3.0, 1.0) - 0.7).abs() < 1e-5, "minkowski 1 is manhattan");
+    }
+
+    #[test]
+    fn f2_minus_f1_smooth_and_cell_centres() {
+        let at = |m, p| eval_cpu(&vor(m, VoronoiMetric::Euclidean), p, 0.0, 0.0, 1.0);
+        for p in [[0.13f32, 0.27f32], [0.55, 0.12], [0.81, 0.4]] {
+            let (f1, f2) = (at(VoronoiMode::F1, p), at(VoronoiMode::F2, p));
+            assert!((at(VoronoiMode::Ridges, p) - (f2 - f1)).abs() < 1e-6, "f2 - f1 is f2 minus f1");
+            let s = at(VoronoiMode::Smooth, p);
+            assert!(s <= f1 + 1e-6 && s > f1 - 0.2, "smooth f1 {s} vs f1 {f1}");
+        }
+        // Cell centres: the same within a cell, and the nearest point.
+        let p = [0.43, 0.21];
+        let c = [at(VoronoiMode::CellX, p), at(VoronoiMode::CellY, p)];
+        let f1 = at(VoronoiMode::F1, p);
+        assert!(((p[0] - c[0]).hypot(p[1] - c[1]) / 0.1 - f1).abs() < 1e-4, "the centre is the nearest point");
+        let q = [p[0] + (c[0] - p[0]) * 0.5, p[1] + (c[1] - p[1]) * 0.5];
+        assert_eq!([at(VoronoiMode::CellX, q), at(VoronoiMode::CellY, q)], c, "halfway to it, still that cell");
+        // Another metric, another picture.
+        let man = eval_cpu(&vor(VoronoiMode::F1, VoronoiMetric::Manhattan), p, 0.0, 0.0, 1.0);
+        assert!((man - f1).abs() > 1e-4);
     }
 }

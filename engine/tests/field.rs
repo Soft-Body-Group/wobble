@@ -285,6 +285,7 @@ fn voronoi_modes_differ_and_cells_are_flat() {
                 jitter: 1.0,
                 seed: 3.0,
                 speed: 1.0,
+                more: Default::default(),
             },
         );
         sub.out = Some(1);
@@ -367,6 +368,7 @@ fn cpu_matches_the_gpu() {
             jitter: 0.8,
             seed: 2.0,
             speed: 1.0,
+            more: Default::default(),
         },
     );
     sub.nodes.insert(5, FieldNode::Math { op: engine::field::MathOp::Mul, a: 1.0, b: 1.0, k: 0.1 });
@@ -721,6 +723,7 @@ fn dump_graphs_for_eyeballing() {
             jitter: 1.0,
             seed: 5.0,
             speed: 1.0,
+            more: Default::default(),
         },
     );
     c.edges.insert((2, 2), 1); // jitter
@@ -933,7 +936,7 @@ fn transforms_and_coordinate_sockets_match_the_cpu() {
     g.out = Some(1);
     graphs.push(("fbm x y", g));
     let mut g = FieldGraph::default();
-    g.nodes.insert(1, FieldNode::Voronoi { mode: VoronoiMode::F1, scale: [0.1, 0.1], jitter: 0.9, seed: 1.0, speed: 1.0 });
+    g.nodes.insert(1, FieldNode::Voronoi { mode: VoronoiMode::F1, scale: [0.1, 0.1], jitter: 0.9, seed: 1.0, speed: 1.0, more: Default::default() });
     g.nodes.insert(2, FieldNode::Coord { kind: CoordKind::Angle, scale: 0.5 });
     g.edges.insert((1, 4), 2);
     g.out = Some(1);
@@ -1108,5 +1111,43 @@ fn advect_curve_biasgain_and_ramp_match_the_cpu() {
         let want = engine::field::ramp_cpu(&s, engine::field::eval_cpu(&sub, p, 0.0, 0.0, 1.0))[1];
         let got = gimg[y * W as usize + x];
         assert!((want - got).abs() < 1e-2, "ramp ({x},{y}): {want} vs {got}");
+    }
+}
+
+/// Every Voronoi mode under every metric, on the GPU and the CPU.
+#[test]
+fn voronoi_modes_and_metrics_match_the_cpu() {
+    use engine::field::{VoronoiMetric, VoronoiMore};
+    let Some(ctx) = ctx() else { return };
+    let mut comp = Compositor::new(ctx.device.clone(), ctx.queue.clone(), 4);
+    comp.ensure_output(W, H);
+    for metric in VoronoiMetric::ALL {
+        for mode in VoronoiMode::ALL {
+            let mut sub = FieldGraph::default();
+            sub.nodes.insert(
+                1,
+                FieldNode::Voronoi {
+                    mode,
+                    scale: [0.08, 0.06],
+                    jitter: 0.9,
+                    seed: 2.0,
+                    speed: 1.0,
+                    more: VoronoiMore { metric, exponent: 1.5, smooth: 0.08 },
+                },
+            );
+            sub.out = Some(1);
+            let img = render(&ctx, &mut comp, &comp_of(sub.clone()));
+            let mut bad = 0;
+            for (x, y) in [(3usize, 5usize), (40, 17), (128, 64), (200, 100), (250, 120), (77, 3), (16, 99)] {
+                let p = [(x as f32 + 0.5) / W as f32, (y as f32 + 0.5) / W as f32];
+                let cpu = engine::field::eval_cpu(&sub, p, 0.0, 0.0, 1.0);
+                let gpu = img[y * W as usize + x];
+                // A point on a cell border can fall either way.
+                if (cpu - gpu).abs() > 6e-3 {
+                    bad += 1;
+                }
+            }
+            assert!(bad <= 1, "{metric:?} {mode:?}: {bad} pixels disagree");
+        }
     }
 }

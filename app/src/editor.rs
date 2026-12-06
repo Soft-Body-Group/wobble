@@ -910,6 +910,7 @@ pub fn node_catalog() -> Vec<NodeEntry> {
                 jitter: 1.0,
                 seed: 0.0,
                 speed: 1.0,
+                more: Default::default(),
             })
         }),
         e(FieldPattern, "Coord", false, |_| {

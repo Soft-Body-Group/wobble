@@ -128,7 +128,7 @@ fn noise(nodes: Vec<(u64, FieldNode)>, edges: Vec<((u64, usize), u64)>, out: u64
 
 /// One of everything whose meaning changes on the sphere.
 fn cases() -> Vec<(&'static str, NoiseParams)> {
-    let vor = |mode| FieldNode::Voronoi { mode, scale: [0.06, 0.04], jitter: 0.9, seed: 3.0, speed: 1.0 };
+    let vor = |mode| FieldNode::Voronoi { mode, scale: [0.06, 0.04], jitter: 0.9, seed: 3.0, speed: 1.0, more: Default::default() };
     let shape = FieldNode::Shape {
         kind: field::ShapeKind::Ellipse,
         center: [0.4, 0.2],
@@ -140,6 +140,21 @@ fn cases() -> Vec<(&'static str, NoiseParams)> {
         ("bands", noise(vec![(1, fbm([0.3, 0.03], 0.0))], vec![], 1)),
         ("voronoi", noise(vec![(1, vor(VoronoiMode::F1))], vec![], 1)),
         ("ridges", noise(vec![(1, vor(VoronoiMode::Ridges))], vec![], 1)),
+        (
+            "smooth chebyshev",
+            noise(
+                vec![(1, FieldNode::Voronoi {
+                    mode: VoronoiMode::Smooth,
+                    scale: [0.06, 0.04],
+                    jitter: 0.9,
+                    seed: 3.0,
+                    speed: 1.0,
+                    more: field::VoronoiMore { metric: field::VoronoiMetric::Chebyshev, exponent: 3.0, smooth: 0.1 },
+                })],
+                vec![],
+                1,
+            ),
+        ),
         (
             "warp",
             noise(

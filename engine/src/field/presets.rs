@@ -328,7 +328,7 @@ fn fbm(mode: FieldFbmMode, scale: f32, octaves: u32, seed: f32) -> FieldNode {
 }
 
 fn voronoi(mode: VoronoiMode, scale: f32, jitter: f32, seed: f32) -> FieldNode {
-    FieldNode::Voronoi { mode, scale: [scale, scale], jitter, seed, speed: 1.0 }
+    FieldNode::Voronoi { mode, scale: [scale, scale], jitter, seed, speed: 1.0, more: Default::default() }
 }
 
 fn math(op: MathOp) -> FieldNode {

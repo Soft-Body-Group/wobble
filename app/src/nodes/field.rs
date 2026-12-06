@@ -286,12 +286,26 @@ pub(crate) fn panel(
             }
             ui.weak("the comp's time, as a number to wire into any socket");
         }
-        FieldNode::Voronoi { mode, scale, jitter, seed, speed } => {
-            ui.horizontal(|ui| {
+        FieldNode::Voronoi { mode, scale, jitter, seed, speed, more } => {
+            egui::ComboBox::from_id_salt(("vor-mode", node)).selected_text(mode.name()).show_ui(ui, |ui| {
                 for m in VoronoiMode::ALL {
                     ui.selectable_value(mode, m, m.name());
                 }
             });
+            ui.horizontal(|ui| {
+                ui.add_sized([76.0, 16.0], egui::Label::new(egui::RichText::new("distance").small()));
+                egui::ComboBox::from_id_salt(("vor-metric", node)).selected_text(more.metric.name()).show_ui(ui, |ui| {
+                    for m in VoronoiMetric::ALL {
+                        ui.selectable_value(&mut more.metric, m, m.name());
+                    }
+                });
+            });
+            if more.metric == VoronoiMetric::Minkowski {
+                row(ui, rcx, "exponent", &mut more.exponent, 0.2, 8.0, None);
+            }
+            if *mode == VoronoiMode::Smooth {
+                row(ui, rcx, "softness", &mut more.smooth, 0.001, 0.5, None);
+            }
             row(ui, rcx, "scale x", &mut scale[0], 0.001, 2.0, Some(0));
             row(ui, rcx, "scale y", &mut scale[1], 0.001, 2.0, Some(1));
             row(ui, rcx, "jitter", jitter, 0.0, 1.0, Some(2));

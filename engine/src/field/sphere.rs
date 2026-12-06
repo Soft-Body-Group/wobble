@@ -152,8 +152,17 @@ fn nzs_fbm(q: vec3f, w: f32, lz: f32, oct_in: u32, lacunarity: f32, gain: f32, s
 fn nzs_hash(c: vec3f, seed: u32) -> u32 {
     return fbm_hash(bitcast<u32>(i32(c.x)) ^ fbm_hash(bitcast<u32>(i32(c.y)) ^ fbm_hash(bitcast<u32>(i32(c.z)) ^ seed)));
 }
+fn nzs_metric3(d: vec3f, metric: f32, e: f32) -> f32 {
+    if (metric == 1.0) { return abs(d.x) + abs(d.y) + abs(d.z); }
+    if (metric == 2.0) { return max(max(abs(d.x), abs(d.y)), abs(d.z)); }
+    if (metric == 3.0) {
+        let ee = max(e, 0.1);
+        return pow(pow(abs(d.x), ee) + pow(abs(d.y), ee) + pow(abs(d.z), ee), 1.0 / ee);
+    }
+    return length(d);
+}
 // The 3D twin of nzf_voronoi: 27 cells, the same orbit in x and y.
-fn nzs_voronoi(p: vec3f, jit: f32, seed: u32, mode: f32, t: f32) -> f32 {
+fn nzs_voronoi(p: vec3f, jit: f32, seed: u32, mode: f32, t: f32, mx: vec4f, sxy: vec3f) -> f32 {
     let base = floor(p);
     let j = clamp(jit, 0.0, 1.0);
     let cs = cos(t);
@@ -161,17 +170,23 @@ fn nzs_voronoi(p: vec3f, jit: f32, seed: u32, mode: f32, t: f32) -> f32 {
     var f1 = 1e9;
     var f2 = 1e9;
     var best = vec3f(0.0);
+    var bestp = vec3f(0.0);
+    var sm = 0.0;
+    let ks = max(mx.z, 1e-4);
     for (var k = 0; k < 27; k = k + 1) {
         let c = base + vec3f(f32(k % 3), f32((k / 3) % 3), f32(k / 9)) - vec3f(1.0);
         let h = nzs_hash(c, seed);
         let h2 = fbm_hash(h);
         var o = (vec3f(f32(h & 0xffffu), f32(h >> 16u), f32(h2 & 0xffffu)) / 65535.0 - vec3f(0.5)) * j;
         o = vec3f(cs * o.x - sn * o.y, sn * o.x + cs * o.y, o.z);
-        let d = distance(p, c + vec3f(0.5) + o);
+        let fp = c + vec3f(0.5) + o;
+        let d = nzs_metric3(p - fp, mx.x, mx.y);
+        sm += exp(-d / ks);
         if (d < f1) {
             f2 = f1;
             f1 = d;
             best = c;
+            bestp = fp;
         } else if (d < f2) {
             f2 = d;
         }
@@ -179,6 +194,9 @@ fn nzs_voronoi(p: vec3f, jit: f32, seed: u32, mode: f32, t: f32) -> f32 {
     if (mode == 1.0) { return clamp(f2, 0.0, 1.0); }
     if (mode == 2.0) { return clamp(f2 - f1, 0.0, 1.0); }
     if (mode == 3.0) { return f32(nzs_hash(best, seed + 7919u) & 0xffffffu) / 16777215.0; }
+    if (mode == 4.0) { return bestp.x * sxy.x; }
+    if (mode == 5.0) { return bestp.y * sxy.y; }
+    if (mode == 6.0) { return clamp(-ks * log(max(sm, 1e-30)), 0.0, 1.0); }
     return clamp(f1, 0.0, 1.0);
 }
 "#;
@@ -215,11 +233,14 @@ fn hash3(c: [f32; 3], seed: u32) -> u32 {
     hash_u32(z(c[0]) ^ hash_u32(z(c[1]) ^ hash_u32(z(c[2]) ^ seed)))
 }
 
-fn voronoi3(p: [f32; 3], jit: f32, seed: u32, mode: f32, t: f32) -> f32 {
+#[allow(clippy::too_many_arguments)]
+fn voronoi3(p: [f32; 3], jit: f32, seed: u32, mode: f32, t: f32, mx: [f32; 3], sxy: [f32; 3]) -> f32 {
     let base = p.map(f32::floor);
     let j = jit.clamp(0.0, 1.0);
     let (sn, cs) = t.sin_cos();
-    let (mut f1, mut f2, mut best) = (1e9f32, 1e9f32, [0.0f32; 3]);
+    let (mut f1, mut f2, mut best, mut bestp) = (1e9f32, 1e9f32, [0.0f32; 3], [0.0f32; 3]);
+    let ks = mx[2].max(1e-4);
+    let mut sm = 0.0f32;
     for k in 0..27 {
         let n = [k % 3, (k / 3) % 3, k / 9];
         let c = [0, 1, 2].map(|a| base[a] + n[a] as f32 - 1.0);
@@ -227,11 +248,14 @@ fn voronoi3(p: [f32; 3], jit: f32, seed: u32, mode: f32, t: f32) -> f32 {
         let h2 = hash_u32(h);
         let o = [h & 0xffff, h >> 16, h2 & 0xffff].map(|b| (b as f32 / 65535.0 - 0.5) * j);
         let o = [cs * o[0] - sn * o[1], sn * o[0] + cs * o[1], o[2]];
-        let d = (0..3).map(|a| (p[a] - (c[a] + 0.5 + o[a])).powi(2)).sum::<f32>().sqrt();
+        let fp: [f32; 3] = std::array::from_fn(|a| c[a] + 0.5 + o[a]);
+        let d = super::metric_len(&[p[0] - fp[0], p[1] - fp[1], p[2] - fp[2]], mx[0], mx[1]);
+        sm += (-d / ks).exp();
         if d < f1 {
             f2 = f1;
             f1 = d;
             best = c;
+            bestp = fp;
         } else if d < f2 {
             f2 = d;
         }
@@ -240,6 +264,9 @@ fn voronoi3(p: [f32; 3], jit: f32, seed: u32, mode: f32, t: f32) -> f32 {
         1 => f2.clamp(0.0, 1.0),
         2 => (f2 - f1).clamp(0.0, 1.0),
         3 => (hash3(best, seed.wrapping_add(7919)) & 0x00ff_ffff) as f32 / 16777215.0,
+        4 => bestp[0] * sxy[0],
+        5 => bestp[1] * sxy[1],
+        6 => (-ks * sm.max(1e-30).ln()).clamp(0.0, 1.0),
         _ => f1.clamp(0.0, 1.0),
     }
 }
@@ -321,13 +348,21 @@ impl Walk<'_> {
                     }
                 })
             }
-            FieldNode::Voronoi { mode, scale, jitter, seed, speed } => {
+            FieldNode::Voronoi { mode, scale, jitter, seed, speed, more } => {
                 let sx = arg(0, scale[0]).abs().max(1e-5);
                 let sy = arg(1, scale[1]).abs().max(1e-5);
                 let seed = (arg(3, seed) + sd).max(0.0) as u32;
                 let pc = [arg(4, p[0]), arg(5, p[1]), p[2]];
                 let q = [pc[0] / sx, pc[1] / sy, pc[2] / sx];
-                voronoi3(q, arg(2, jitter), seed, mode.code(), self.fr.phase * speed)
+                voronoi3(
+                    q,
+                    arg(2, jitter),
+                    seed,
+                    mode.code(),
+                    self.fr.phase * speed,
+                    [more.metric as u32 as f32, more.exponent, more.smooth],
+                    [sx, sy, sx],
+                )
             }
             FieldNode::Warp { mode: WarpMode::Offset, amount } => {
                 let amt = arg(WARP_AMOUNT, amount);
