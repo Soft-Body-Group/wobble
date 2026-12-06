@@ -124,6 +124,7 @@ fn pixels(
     let view = tex.create_view(&Default::default());
     let mut renderer =
         egui_wgpu::Renderer::new(&gpu.device, format, egui_wgpu::RendererOptions::default());
+    crate::glowmark::install(&mut renderer, &gpu.device, format);
     for (id, ds) in &deltas {
         for d in ds {
             renderer.update_texture(&gpu.device, &gpu.queue, *id, d);

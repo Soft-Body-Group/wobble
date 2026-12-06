@@ -11274,6 +11274,55 @@ impl NodeEditor {
                 Stroke::new(1.0, theme::node_outline())
             };
             let r_node = R * z * sz;
+            // Slow: a red OUTLINE of the node's own icon, painted under the
+            // body so only the rim shows (`glowmark::outline` dilates the
+            // silhouette, so it follows any glyph). The node's shape says
+            // "this one costs" without a ring round it that reads like the
+            // viewer's mark; it goes brighter than white on an EDR screen.
+            //
+            // On the node that IS slow, not on everything downstream of it:
+            // the wires already carry the taint, and marking the whole tail
+            // would say "these are all expensive" when the truth is "one of
+            // these is, and it is this one".
+            let speed = if n.disabled {
+                engine::cost::Speed::Fast
+            } else {
+                engine::cost::speed_of(&n.kind)
+            };
+            if speed != engine::cost::Speed::Fast {
+                use crate::glowmark::Band;
+                let red = crate::glowmark::brightest(theme::cost_slow());
+                let from = crate::glowmark::begin(&painter);
+                let sil = Stroke::new(stroke.width, red);
+                if tv_on(n) {
+                    painter.rect_filled(Rect::from_center_size(sp, tv_half() * 2.0 * z * sz), 3.0, red);
+                } else if paint_bar(&painter, &n.kind, sp, z * sz, red, sil).is_none() {
+                    let _ = paint_body(&painter, &n.kind, sp, r_node, z * sz, red, sil);
+                }
+                let ow = (r_node * 0.13).clamp(1.3, 3.2);
+                let mut gain = crate::glowmark::gain();
+                let bands = if speed == engine::cost::Speed::Heavy {
+                    // REALLY slow: the node BURNS. Light in the node's own
+                    // shape falling off outward and breathing slowly, so
+                    // the node that dominates the frame is the one your eye
+                    // lands on across a whole comp; the rim itself pulses.
+                    let t = ui.input(|i| i.time) as f32;
+                    let s = (t * 1.5).sin();
+                    let breathe = 0.82 + 0.18 * s;
+                    let reach = r_node.max(9.0) * (HEAVY_REACH - 1.0);
+                    gain *= 0.88 + 0.12 * s;
+                    ui.ctx().request_repaint_after(web_time::Duration::from_millis(33));
+                    vec![
+                        Band { reach: reach * breathe, alpha: 0.05 },
+                        Band { reach: reach * 0.6, alpha: 0.09 * breathe },
+                        Band { reach: reach * 0.3, alpha: 0.18 * breathe },
+                        Band { reach: ow * (1.3 + 0.3 * s), alpha: 1.0 },
+                    ]
+                } else {
+                    vec![Band { reach: ow, alpha: 1.0 }]
+                };
+                crate::glowmark::outline(&painter, from, red, gain, &bands);
+            }
             // A merge bar is the harp's slab with its own glyph set in the
             // middle, shrunk to the slab's height.
             let r = paint_bar(&painter, &n.kind, sp, z * sz, fill, stroke).unwrap_or(r_node);
@@ -11392,54 +11441,9 @@ impl NodeEditor {
                 self.ctl_hits.push((*id, place, hits, crate::nodectl::live(r)));
             }
 
-            // Cost + licence marks, drawn over whatever shape the kind
-            // chose so every node wears them the same way.
-            //
-            // The ring is on the node that IS slow, not on everything
-            // downstream of it — the wires already carry the taint, and
-            // ringing the whole tail would say "these are all expensive"
-            // when the truth is "one of these is, and it is this one".
-            let speed = if n.disabled {
-                engine::cost::Speed::Fast
-            } else {
-                engine::cost::speed_of(&n.kind)
-            };
-            if speed == engine::cost::Speed::Heavy {
-                // REALLY slow: the node BURNS. Additive light falling off
-                // smoothly outward and breathing slowly, so the node that
-                // dominates the frame is the one your eye lands on across a
-                // whole comp. Outside the shape only: a wash over the fill
-                // would recolour the node's own type.
-                let t = ui.input(|i| i.time) as f32;
-                let breathe = 0.82 + 0.18 * (t * 1.5).sin();
-                let c = theme::cost_slow();
-                let reach = r.max(9.0);
-                glow_ring(&painter, sp, r, reach * HEAVY_REACH, glow_light(c, 0.40 * breathe));
-                glow_ring(&painter, sp, r, reach * 1.5, glow_light(c, 0.85 * breathe));
-                glow_ring(
-                    &painter,
-                    sp,
-                    r,
-                    reach * 1.16,
-                    glow_light(c.lerp_to_gamma(egui::Color32::WHITE, 0.35), breathe),
-                );
-            }
-            if speed != engine::cost::Speed::Fast {
-                let w = (r * 0.16).max(1.2);
-                painter.circle_stroke(sp, r * 1.25, Stroke::new(w, theme::cost_slow()));
-                if speed == engine::cost::Speed::Heavy {
-                    // The ring on a heavy node is not painted red, it is
-                    // RED HOT: light added over the stroke, so it reads as
-                    // the source the halo comes off.
-                    let t = ui.input(|i| i.time) as f32;
-                    let hot = 0.34 + 0.12 * (t * 1.5).sin();
-                    painter.circle_stroke(
-                        sp,
-                        r * 1.25,
-                        Stroke::new(w * 1.4, glow_light(theme::cost_slow(), hot)),
-                    );
-                }
-            }
+            // Licence mark, drawn over whatever shape the kind chose so
+            // every node wears it the same way (the cost mark is the
+            // outline painted under the body, above).
             // Research-only weights: a different hue, because it is a
             // restriction rather than a cost (manifesto rule 10). The node
             // still works — this tags it, it does not gate it.
@@ -11558,8 +11562,12 @@ impl NodeEditor {
                     c.gamma_multiply(0.8 * (1.0 - lit)),
                 );
             }
-            // Viewer halos: slot A gold, slot B cyan; the active slot is
-            // bright, the parked one dim. On a multi-output node the halo
+            // Viewer marks: two rings with beads between them melting into
+            // both (`glowmark::beads`, an SDF), as bright as the screen
+            // allows: full-strength colour on SDR, past white on EDR. Slot
+            // A magenta, slot B cyan; the active slot is bright, the parked
+            // one dim. Nothing else in the graph is drawn this way, so it
+            // cannot be mistaken for the slow outline. On a multi-output node the halo
             // rides the VIEWED NODULE, not the body — which string of a
             // harp (or band of a key) is on screen must be readable off
             // the graph, and it is the first thing to check when a view
@@ -11579,22 +11587,63 @@ impl NodeEditor {
                     (sp, tv_half.map_or(r, |h| h.length()) + 7.0)
                 }
             };
-            if graph.view == Some(*id) {
-                let a = if graph.view_active_b { 0.35 } else { 1.0 };
-                let (at, rr) = halo_at(graph.view_out);
-                painter.circle_stroke(
-                    at,
-                    rr,
-                    Stroke::new(2.5, theme::port_out().gamma_multiply(a)),
+            // About fifteen beads with a bead's width between each; fewer
+            // on a ring too small to hold them (a socket's).
+            let bead_mark = |at: Pos2, mid: f32, col: Color32, active: bool, turn: f32| {
+                let pi = std::f32::consts::PI;
+                let n = ((pi * mid / 3.2).round() as u32).clamp(8, 15);
+                let bead_r = pi * mid / (2.0 * n as f32);
+                let a = if active { 1.0 } else { 0.35 };
+                let g = crate::glowmark::gain() * a;
+                crate::glowmark::beads(
+                    &painter,
+                    crate::glowmark::Beads {
+                        c: at,
+                        mid,
+                        half_gap: bead_r * 0.95,
+                        width: (bead_r * 0.42).max(1.0),
+                        bead_r,
+                        n,
+                        blend: bead_r * 0.7,
+                        turn,
+                        glow: if active { 0.45 } else { 0.0 },
+                        color: [
+                            col.r() as f32 / 255.0 * g,
+                            col.g() as f32 / 255.0 * g,
+                            col.b() as f32 / 255.0 * g,
+                            a,
+                        ],
+                    },
                 );
+            };
+            // The band's thickness at a given bead circle, so slot B can
+            // sit outside slot A when both view the same output.
+            let band = |mid: f32| {
+                let n = ((std::f32::consts::PI * mid / 3.2).round()).clamp(8.0, 15.0);
+                let bead_r = std::f32::consts::PI * mid / (2.0 * n);
+                bead_r * 2.0 + (bead_r * 0.42).max(1.0)
+            };
+            let mut a_mid = None;
+            if graph.view == Some(*id) {
+                let (at, rr) = halo_at(graph.view_out);
+                let mid = rr + 2.0;
+                bead_mark(at, mid, crate::glowmark::brightest(theme::port_out()), !graph.view_active_b, 0.0);
+                a_mid = Some((graph.view_out, mid));
             }
             if graph.view_b == Some(*id) {
-                let a = if graph.view_active_b { 1.0 } else { 0.35 };
                 let (at, rr) = halo_at(graph.view_b_out);
-                painter.circle_stroke(
+                let mid = match a_mid {
+                    // Outside A: A's half band, a gap, then roughly B's
+                    // own half band (B's is a touch wider at a larger mid).
+                    Some((o, m)) if o == graph.view_b_out => m + band(m) * 1.1 + 2.0,
+                    _ => rr + 2.0,
+                };
+                bead_mark(
                     at,
-                    rr + 4.0,
-                    Stroke::new(2.0, theme::port_in().gamma_multiply(a)),
+                    mid,
+                    crate::glowmark::brightest(theme::port_in()),
+                    graph.view_active_b,
+                    std::f32::consts::PI / 15.0,
                 );
             }
             // Named by the expression being typed, or its highlighted

@@ -55,6 +55,7 @@ mod editor;
 mod ortho;
 #[cfg(test)]
 mod glyph_parity;
+mod glowmark;
 mod ink;
 #[cfg(test)]
 mod uishot;
@@ -6334,6 +6335,7 @@ fn build_gfx_with(window: Arc<Window>, ctx: GpuContext, opts: &Options) -> anyho
     egui_renderer
         .callback_resources
         .insert(ink::InkRender::new(&ctx.device, config.format));
+    glowmark::install(&mut egui_renderer, &ctx.device, config.format);
 
     let filter = if opts.with_blur {
         Some(NodeKind::Blur(Default::default()))
@@ -19898,11 +19900,12 @@ impl Gfx {
             None,
             Some(self.ctx.device.limits().max_texture_dimension_2d as usize),
         );
-        let renderer = egui_wgpu::Renderer::new(
+        let mut renderer = egui_wgpu::Renderer::new(
             &self.ctx.device,
             config.format,
             egui_wgpu::RendererOptions::default(),
         );
+        glowmark::install(&mut renderer, &self.ctx.device, config.format);
         self.panes.push(DetachedPane {
             kind,
             window,
