@@ -12,7 +12,7 @@ use engine::color::Colorspace;
 use engine::compositor::Compositor;
 use engine::graph::{Graph, NodeKind, PNode, ParticlesParams};
 use engine::nodes::particles::{
-    EmitParams, EmitShape, ForceKind, ForceParams, ParticleGraph, RenderParams, PRESETS,
+    EmitParams, EmitShape, ForceKind, ForceParams, KillShape, ParticleGraph, RenderParams, PRESETS,
 };
 use engine::timing::GpuTimer;
 use half::f16;
@@ -371,6 +371,41 @@ fn an_attractor_pulls_a_ring_in() {
     let (still, pulled) = (run(false), run(true));
     assert!(still > 1.0, "the ring drew: {still}");
     assert!(pulled < still * 0.4, "the particles fell in: {pulled} vs {still}");
+}
+
+/// A jet fired up out of the top of the canvas falls back in under
+/// gravity, unless a Frame kill took it as it left.
+#[test]
+fn a_frame_kill_takes_what_leaves_the_canvas() {
+    let Some(ctx) = ctx() else { return };
+    let run = |kill: bool, t: f32| {
+        let mut nodes = vec![
+            PNode::Emit(EmitParams {
+                center: [W as f32 * 0.5, H as f32 * 0.5],
+                rate: 20.0,
+                life: 400.0,
+                life_var: 0.0,
+                speed: 6.0,
+                speed_var: 0.0,
+                direction: 90.0,
+                spread: 10.0,
+                ..Default::default()
+            }),
+            PNode::Force(ForceParams { strength: 0.1, ..ForceParams::of(ForceKind::Gravity) }),
+        ];
+        if kill {
+            nodes.push(PNode::Force(ForceParams { kill_shape: KillShape::Frame, ..ForceParams::of(ForceKind::Kill) }));
+        }
+        nodes.push(PNode::Render(RenderParams::default()));
+        let mut comp = Compositor::new(ctx.device.clone(), ctx.queue.clone(), 1);
+        total(&frame(&ctx, &mut comp, &at(alone(chained(nodes), W, H), t), W, H))
+    };
+    // Still inside the canvas: the kill does nothing.
+    let (free, killed) = (run(false, 15.0), run(true, 15.0));
+    assert!(free > 0.1 && (free - killed).abs() <= free * 1e-3, "{free} vs {killed}");
+    // Later the jet has come back down, but only where nothing killed it.
+    let (free, killed) = (run(false, 200.0), run(true, 200.0));
+    assert!(killed < free * 0.5, "what left stayed gone: {killed} vs {free}");
 }
 
 /// Every preset at frame 90 of a 1920x1080 canvas, for a look.

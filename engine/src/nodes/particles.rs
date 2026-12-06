@@ -245,6 +245,39 @@ impl ForceKind {
     }
 }
 
+/// The region a Kill force acts on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum KillShape {
+    /// Inside the circle `center`, `radius` (`invert`: outside it).
+    #[default]
+    Circle,
+    /// Inside the axis-aligned box `center`, `size` (`invert`: outside).
+    Box,
+    /// OUTSIDE the node's own format, 0..w x 0..h (`invert`: inside it):
+    /// what leaves the canvas is gone.
+    Frame,
+    /// Once a particle is `age` frames old, wherever it is.
+    Age,
+}
+
+impl KillShape {
+    pub const ALL: [KillShape; 4] = [KillShape::Circle, KillShape::Box, KillShape::Frame, KillShape::Age];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            KillShape::Circle => "circle",
+            KillShape::Box => "box",
+            KillShape::Frame => "leaves the frame",
+            KillShape::Age => "age",
+        }
+    }
+
+    fn code(self) -> f32 {
+        self as u32 as f32
+    }
+}
+
 /// A force. One struct for every kind (the panel shows the fields a kind
 /// reads), so switching kind keeps the numbers.
 #[derive(Clone, Debug, PartialEq)]
@@ -314,6 +347,11 @@ pub struct ForceParams {
     /// foreshortened across the face, and a Render's `occlude` hides the
     /// ones behind the disc. (Plasma's `depth`.)
     pub sphere: f32,
+    /// Kill: the region, a box's size (px) and the age (frames) for
+    /// `KillShape::Age`.
+    pub kill_shape: KillShape,
+    pub size: [f32; 2],
+    pub age: f32,
 }
 
 impl Default for ForceParams {
@@ -344,6 +382,9 @@ impl Default for ForceParams {
             fill: 0.0,
             own_pair: false,
             sphere: 0.0,
+            kill_shape: KillShape::Circle,
+            size: [400.0, 300.0],
+            age: 60.0,
         }
     }
 }
@@ -767,6 +808,30 @@ impl ParticlesParams {
                 fin(f.radius, 0.0, 1e6),
             ]);
             let field = f.kind == ForceKind::FieldLines;
+            if f.kind == ForceKind::Kill {
+                // Kill's lanes: the region. b+1 = (centre, -, radius),
+                // b+2 = (box size | age), b+3 = (-, invert, -, shape).
+                let (w, h) = (self.size.0.max(1) as f32, self.size.1.max(1) as f32);
+                let (centre, size) = match f.kill_shape {
+                    KillShape::Frame => ([w * 0.5, h * 0.5], [w, h]),
+                    KillShape::Age => (f.center, [fin(f.age, 0.0, 1e6), 0.0]),
+                    _ => (f.center, f.size),
+                };
+                put(&mut sim, b + 1, [
+                    fin(centre[0], -1e6, 1e6),
+                    fin(centre[1], -1e6, 1e6),
+                    0.0,
+                    fin(f.radius, 0.0, 1e6),
+                ]);
+                put(&mut sim, b + 2, [fin(size[0], 0.0, 1e6), fin(size[1], 0.0, 1e6), 0.0, f32::from_bits(c0 as u32)]);
+                put(&mut sim, b + 3, [
+                    f32::from_bits(0),
+                    if f.invert { 1.0 } else { 0.0 },
+                    0.0,
+                    f.kill_shape.code(),
+                ]);
+                continue;
+            }
             put(&mut sim, b + 2, [
                 if field { fin(f.strands, 0.0, 4096.0).floor() } else { fin(f.scale, 1.0, 1e6) },
                 if field { fin(f.fan, 0.0, 180.0).to_radians() } else { fin(f.speed, -100.0, 100.0) },
@@ -1276,6 +1341,33 @@ mod tests {
         // Kill keeps its code: the kernel's if-chain matches on it.
         assert_eq!(ForceKind::Kill.code(), 6.0);
         assert_eq!(ForceKind::Attractor.code(), 7.0);
+    }
+
+    /// A Kill's region rides the record's spare lanes: the shape in b+3.w,
+    /// a box's size (or the age) in b+2.xy, a Frame the node's format.
+    #[test]
+    fn kill_shapes_pack_into_the_record() {
+        let pack = |f: ForceParams| {
+            let mut b = Builder::new();
+            let e = b.add(PNode::Emit(EmitParams::default()), [0.0, 0.0]);
+            let k = b.add(PNode::Force(f), [0.0, 100.0]);
+            b.wire(e, k, 0);
+            let p = ParticlesParams { size: (640, 360), ..with(b.g) };
+            let s = p.compile(1.0).sim;
+            let v = |i: usize| -> [f32; 4] { s[(FORCE_BASE + i) * 4..(FORCE_BASE + i) * 4 + 4].try_into().unwrap() };
+            (v(0), v(1), v(2), v(3))
+        };
+        let kill = ForceParams::of(ForceKind::Kill);
+        let (a, b1, _, d) = pack(kill.clone());
+        assert_eq!(a[0], ForceKind::Kill.code());
+        assert_eq!((b1[3], d[1], d[3]), (280.0, 0.0, 0.0), "circle: radius, kill inside");
+        let (_, b1, c, d) =
+            pack(ForceParams { kill_shape: KillShape::Box, center: [10.0, 20.0], size: [30.0, 40.0], invert: true, ..kill.clone() });
+        assert_eq!((b1[0], b1[1], c[0], c[1], d[1], d[3]), (10.0, 20.0, 30.0, 40.0, 1.0, 1.0));
+        let (_, b1, c, d) = pack(ForceParams { kill_shape: KillShape::Frame, ..kill.clone() });
+        assert_eq!((b1[0], b1[1], c[0], c[1], d[3]), (320.0, 180.0, 640.0, 360.0, 2.0), "the node's own format");
+        let (_, _, c, d) = pack(ForceParams { kill_shape: KillShape::Age, age: 12.0, ..kill });
+        assert_eq!((c[0], d[3]), (12.0, 3.0));
     }
 
     #[test]

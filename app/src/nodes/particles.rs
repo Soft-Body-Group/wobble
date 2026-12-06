@@ -17,7 +17,7 @@ use egui::{Color32, Painter, Pos2, Stroke};
 use engine::color::{primaries_matrix, Colorspace, Primaries};
 use engine::graph::{NodeKind, PNode, ParticlesParams};
 use engine::nodes::particles::{
-    EmitParams, EmitShape, ForceKind, ForceParams, ParticleGraph, RenderParams, PREFIX, PRESETS,
+    EmitParams, EmitShape, ForceKind, ForceParams, KillShape, ParticleGraph, RenderParams, PREFIX, PRESETS,
 };
 
 pub const TILES: usize = 2;
@@ -239,9 +239,39 @@ pub fn node_panel(ui: &mut egui::Ui, rcx: &mut RowCtx, node: u64, n: &mut PNode,
                     ui.weak("at the centre to swallow what arrives");
                 }
                 ForceKind::Kill => {
-                    xy!("centre", f.center);
-                    row!("radius px", f.radius, 0.0, 4000.0);
-                    ui.checkbox(&mut f.invert, egui::RichText::new("kill outside instead").small());
+                    ui.horizontal(|ui| {
+                        ui.add_sized([widgets::LABEL_W, 16.0], egui::Label::new(egui::RichText::new("kill").small()));
+                        egui::ComboBox::from_id_salt(("pkill-shape", node))
+                            .selected_text(f.kill_shape.name())
+                            .show_ui(ui, |ui| {
+                                for k in KillShape::ALL {
+                                    ui.selectable_value(&mut f.kill_shape, k, k.name());
+                                }
+                            });
+                    });
+                    match f.kill_shape {
+                        KillShape::Circle => {
+                            xy!("centre", f.center);
+                            row!("radius px", f.radius, 0.0, 4000.0);
+                            ui.checkbox(&mut f.invert, egui::RichText::new("kill outside instead").small());
+                            ui.weak("kills every particle inside the circle");
+                        }
+                        KillShape::Box => {
+                            xy!("centre", f.center);
+                            let [x, y] = &mut f.size;
+                            let _ = widgets::drags(ui, rcx, "size", &mut [x, y], 1.0, (0.0, 8192.0), &[]);
+                            ui.checkbox(&mut f.invert, egui::RichText::new("kill outside instead").small());
+                            ui.weak("kills every particle inside the box (not turned)");
+                        }
+                        KillShape::Frame => {
+                            ui.checkbox(&mut f.invert, egui::RichText::new("kill inside instead").small());
+                            ui.weak("kills what leaves the node's format, so nothing flies back in");
+                        }
+                        KillShape::Age => {
+                            row!("age", f.age, 0.0, 1000.0);
+                            ui.weak("kills a particle once it is this many frames old, wherever it is");
+                        }
+                    }
                 }
             }
             if ui.small_button("reset to this kind's defaults").clicked() {

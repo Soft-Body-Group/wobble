@@ -328,8 +328,18 @@ fn step(@builtin(global_invocation_id) gid: vec3u) {
                         vz = v3.z;
                     }
                 } else if (kind == 6u) {
-                    let inside = l < fx.w;
-                    if (inside != (fz.y > 0.5)) { alive = false; }
+                    // Kill: circle, box, the frame (outside by default),
+                    // or an age; `invert` swaps inside for outside.
+                    let ks = u32(fz.w + 0.5);
+                    var inside = l < fx.w;
+                    if (ks == 1u || ks == 2u) {
+                        let q = abs(pos - fx.xy) * 2.0;
+                        inside = q.x < fy.x && q.y < fy.y;
+                    } else if (ks == 3u) {
+                        inside = age >= fy.x;
+                    }
+                    let kill_in = (fz.y > 0.5) == (ks == 2u);
+                    if (inside == kill_in) { alive = false; }
                 } else if (kind == 7u) {
                     // Attractor: full strength inside the soft core,
                     // 1/r^2 beyond it; same reach as Radial.
