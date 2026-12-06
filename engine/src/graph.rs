@@ -1196,12 +1196,24 @@ impl NoiseParams {
     /// The field AS DATA: its value at the probe with `seed` at the top,
     /// in the space it is drawn in, at `phase`.
     pub fn probe_value(&self, seed: f32, phase: f32) -> f32 {
+        let fr = crate::field::Frame { phase, ..self.frame(self.size.0 as f32) };
         match self.projection {
-            NoiseProjection::Flat => crate::field::eval_cpu(&self.graph, self.probe, seed, phase, 1.0),
+            NoiseProjection::Flat => crate::field::eval_frame(&self.graph, self.probe, seed, &fr, 1.0),
             NoiseProjection::Latlong => {
                 let p = crate::field::sphere::of_flat(self.probe, self.scale);
-                crate::field::sphere::eval_cpu(&self.graph, p, self.scale, seed, phase, 1.0)
+                crate::field::sphere::eval_frame(&self.graph, p, self.scale, seed, &fr, 1.0)
             }
+        }
+    }
+
+    /// The frame the field is drawn at (see `field::Frame`), over a picture
+    /// `width` pixels wide.
+    pub fn frame(&self, width: f32) -> crate::field::Frame {
+        crate::field::Frame {
+            phase: self.phase(),
+            tick: self.time,
+            rate: self.speed * self.speed_unit,
+            px: self.scale.max(1e-4) / width.max(1.0),
         }
     }
 

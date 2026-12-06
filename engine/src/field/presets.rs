@@ -323,6 +323,7 @@ fn fbm(mode: FieldFbmMode, scale: f32, octaves: u32, seed: f32) -> FieldNode {
         speed: 1.0,
         octaves,
         uniform: 1.0,
+        more: Default::default(),
     }
 }
 

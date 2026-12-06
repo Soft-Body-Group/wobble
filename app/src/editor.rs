@@ -958,6 +958,9 @@ pub fn node_catalog() -> Vec<NodeEntry> {
         e(FieldWarp, "Seed", false, |_| {
             NodeKind::Field(fld::FieldNode::Seed { shift: 17.0 })
         }),
+        e(FieldValue, "Time", false, |_| {
+            NodeKind::Field(fld::FieldNode::Time { kind: fld::TimeKind::Loop, fps: 24.0, length: 48.0 })
+        }),
         e(FieldValue, "Output", false, |_| NodeKind::Field(fld::FieldNode::Output)),
         e(FieldShape, "Mask", false, |_| NodeKind::Field(fld::FieldNode::MaskIn)),
         e(FieldShape, "Roto", false, |_| {

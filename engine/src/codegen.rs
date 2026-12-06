@@ -1564,7 +1564,7 @@ fn crypto_hit(id: u32, slot: u32) -> f32 {
     w.push_str(&crate::keyer::keyer_wgsl(graph.working));
     // The noise-field helpers, ahead of the per-node functions a Noise node
     // emits into `color_fns`.
-    w.push_str(crate::field::FIELD_WGSL);
+    w.push_str(&crate::field::field_wgsl());
     for h in color_curves.values() {
         w.push_str(h);
     }
@@ -4499,7 +4499,7 @@ pub fn pack_params(graph: &Graph, layout: &ParamLayout, out_size: [f32; 2]) -> V
                     v[base + 5] = h.max(1.0);
                     v[base + 6] = crate::field::sphere::radius(n.scale);
                 }
-                crate::field::pack(&n.graph, base + n.header_slots() * 4, &mut v[..]);
+                crate::field::pack_frame(&n.graph, base + n.header_slots() * 4, &mut v[..], &n.frame(out_size[0]));
             }
             NodeKind::Field(_) => {}
             NodeKind::Sdf(p) => {

@@ -3119,7 +3119,8 @@ fn scalar_at(
         // comp's Noise node would draw it (`pos / width * scale`).
         GeoNode::Noise { graph, scale, seed, speed } => {
             let sc = scale.max(1e-4);
-            crate::field::eval_cpu(graph, [p[0] * sc, p[1] * sc], cx.seed + seed, cx.tick * speed, 1.0)
+            let fr = crate::field::Frame { phase: cx.tick * speed, tick: cx.tick, rate: *speed, px: 0.0 };
+            crate::field::eval_frame(graph, [p[0] * sc, p[1] * sc], cx.seed + seed, &fr, 1.0)
         }
         GeoNode::Math { op, a, b } => {
             let (x, y) = (sock(0, *a), sock(1, *b));

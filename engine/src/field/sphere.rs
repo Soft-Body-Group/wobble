@@ -109,9 +109,20 @@ fn nzs_noise(p: vec3f, w: f32, seed: u32) -> f32 {
     }
     return acc * 1.6;
 }
-fn nzs_fbm(q: vec3f, w: f32, oct_in: u32, lacunarity: f32, gain: f32, seed: u32, mode: f32) -> f32 {
+// `lz` > 0 loops the evolution: each octave crossfades two samples a span
+// apart, variance-preserving, so the contrast holds across the loop.
+fn nzs_fbm(q: vec3f, w: f32, lz: f32, oct_in: u32, lacunarity: f32, gain: f32, seed: u32, mode: f32) -> f32 {
     let p0 = q + vec3f(17.31, 5.77, 29.13);
     if (w == 0.0) { return fbm_core(p0, oct_in, lacunarity, gain, seed, mode); }
+    var t = 0.0;
+    var w0 = w;
+    var w1 = w;
+    if (lz > 0.0) {
+        t = w / lz - floor(w / lz);
+        w0 = lz * t;
+        w1 = w0 - lz;
+    }
+    let wl = 1.0 / sqrt((1.0 - t) * (1.0 - t) + t * t);
     let oct = clamp(oct_in, 1u, __FBM_MAX__u);
     var amp = 1.0;
     var freq = 1.0;
@@ -119,7 +130,10 @@ fn nzs_fbm(q: vec3f, w: f32, oct_in: u32, lacunarity: f32, gain: f32, seed: u32,
     var norm = 0.0;
     var norm2 = 0.0;
     for (var i = 0u; i < oct; i = i + 1u) {
-        let n = nzs_noise(p0 * freq, w * freq, seed + i * 8191u);
+        var n = nzs_noise(p0 * freq, w0 * freq, seed + i * 8191u);
+        if (lz > 0.0) {
+            n = (n * (1.0 - t) + nzs_noise(p0 * freq, w1 * freq, seed + i * 8191u) * t) * wl;
+        }
         if (mode == 1.0) {
             sum += abs(n) * amp;
         } else if (mode == 2.0) {
@@ -232,22 +246,27 @@ fn voronoi3(p: [f32; 3], jit: f32, seed: u32, mode: f32, t: f32) -> f32 {
 
 /// [`super::eval_cpu`] on the sphere: the graph at the 3D point `p`.
 pub fn eval_cpu(g: &FieldGraph, p: [f32; 3], scale: f32, seed: f32, phase: f32, mask: f32) -> f32 {
+    eval_frame(g, p, scale, seed, &Frame::still(phase), mask)
+}
+
+/// [`eval_cpu`] at a whole [`Frame`] (an fBm loop, a Time node).
+pub fn eval_frame(g: &FieldGraph, p: [f32; 3], scale: f32, seed: f32, fr: &Frame, mask: f32) -> f32 {
     let Some(out) = g.output() else { return 0.0 };
-    Walk { g, scale, phase, mask, volume: false }.node(out, p, seed, 0)
+    Walk { g, scale, fr: *fr, mask, volume: false }.node(out, p, seed, 0)
 }
 
 /// The graph at a point of a POSITION pass ([`Space::Volume`]): the
 /// generators as on the sphere, a drawn node at the point's x and y, a curl
 /// turning in the xy plane.
-pub fn eval_volume(g: &FieldGraph, p: [f32; 3], seed: f32, phase: f32, mask: f32) -> f32 {
+pub fn eval_volume(g: &FieldGraph, p: [f32; 3], seed: f32, fr: &Frame, mask: f32) -> f32 {
     let Some(out) = g.output() else { return 0.0 };
-    Walk { g, scale: 1.0, phase, mask, volume: true }.node(out, p, seed, 0)
+    Walk { g, scale: 1.0, fr: *fr, mask, volume: true }.node(out, p, seed, 0)
 }
 
 struct Walk<'a> {
     g: &'a FieldGraph,
     scale: f32,
-    phase: f32,
+    fr: Frame,
     mask: f32,
     volume: bool,
 }
@@ -270,7 +289,7 @@ impl Walk<'_> {
             };
         }
         match *f {
-            FieldNode::Fbm { mode, scale, offset, lacunarity, gain, seed, octaves, speed, uniform } => {
+            FieldNode::Fbm { mode, scale, offset, lacunarity, gain, seed, octaves, speed, uniform, more } => {
                 let su = arg(7, uniform);
                 let sx = (arg(0, scale[0]) * su).abs().max(1e-5);
                 let sy = (arg(1, scale[1]) * su).abs().max(1e-5);
@@ -279,11 +298,28 @@ impl Walk<'_> {
                 let q = [0, 1, 2].map(|a| q[a] + SHIFT[a]);
                 let (lac, gn) = (arg(4, lacunarity), arg(5, gain));
                 let seed = (arg(6, seed) + sd).max(0.0) as u32;
-                let w = self.phase * speed;
+                let w = self.fr.phase * speed;
                 if w == 0.0 {
                     return fbm_cpu(q, octaves, lac, gn, seed, mode.code());
                 }
-                fbm_sum(octaves, lac, gn, seed, mode.code(), |fr, s| noise4(q.map(|x| x * fr), w * fr, s))
+                // The loop: each octave crossfades two evolution samples a
+                // span apart, variance-preserving (`nzs_fbm`).
+                let lz = loop_span(more.loop_len, self.fr.rate, speed);
+                let (mut t, mut w0, mut w1) = (0.0f32, w, w);
+                if lz > 0.0 {
+                    t = w / lz - (w / lz).floor();
+                    w0 = lz * t;
+                    w1 = w0 - lz;
+                }
+                let wl = 1.0 / ((1.0 - t) * (1.0 - t) + t * t).sqrt();
+                fbm_sum(octaves, lac, gn, seed, mode.code(), |fr, s| {
+                    let a = noise4(q.map(|x| x * fr), w0 * fr, s);
+                    if lz > 0.0 {
+                        (a * (1.0 - t) + noise4(q.map(|x| x * fr), w1 * fr, s) * t) * wl
+                    } else {
+                        a
+                    }
+                })
             }
             FieldNode::Voronoi { mode, scale, jitter, seed, speed } => {
                 let sx = arg(0, scale[0]).abs().max(1e-5);
@@ -291,7 +327,7 @@ impl Walk<'_> {
                 let seed = (arg(3, seed) + sd).max(0.0) as u32;
                 let pc = [arg(4, p[0]), arg(5, p[1]), p[2]];
                 let q = [pc[0] / sx, pc[1] / sy, pc[2] / sx];
-                voronoi3(q, arg(2, jitter), seed, mode.code(), self.phase * speed)
+                voronoi3(q, arg(2, jitter), seed, mode.code(), self.fr.phase * speed)
             }
             FieldNode::Warp { mode: WarpMode::Offset, amount } => {
                 let amt = arg(WARP_AMOUNT, amount);
@@ -338,7 +374,7 @@ impl Walk<'_> {
             // the sources asked at the 3D point. None of these moves it.
             _ => {
                 let flat = if self.volume { [p[0], p[1]] } else { to_flat(p, self.scale) };
-                eval_one(f, flat, sd, self.phase, self.mask, &mut |i, _, s| wired(i, p, s))
+                eval_one(f, flat, sd, &self.fr, self.mask, &mut |i, _, s| wired(i, p, s))
             }
         }
     }

@@ -175,6 +175,7 @@ fn moving_fbm() -> FieldGraph {
             octaves: 4,
             speed: 1.0,
             uniform: 1.0,
+            more: Default::default(),
         },
     );
     f.out = Some(1);

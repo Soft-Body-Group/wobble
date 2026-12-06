@@ -111,6 +111,7 @@ fn fbm(scale: f32) -> FieldNode {
         octaves: 4,
         speed: 1.0,
         uniform: 1.0,
+        more: Default::default(),
     }
 }
 
@@ -418,6 +419,7 @@ fn each_generator_scales_the_global_speed() {
                 octaves: 4,
                 speed: mult,
                 uniform: 1.0,
+                more: Default::default(),
             },
         );
         sub.out = Some(1);
@@ -982,12 +984,73 @@ fn a_noise_samples_where_a_pass_says() {
                     let q = [c * 1.5, (1.0 - c) * H as f32 / W as f32 * 1.5];
                     engine::field::eval_cpu(&gen, q, 0.0, 0.0, 1.0)
                 }
-                _ => engine::field::sphere::eval_volume(&gen, [c * 1.5; 3], 0.0, 0.0, 1.0),
+                _ => engine::field::sphere::eval_volume(&gen, [c * 1.5; 3], 0.0, &engine::field::Frame::default(), 1.0),
             };
             let gpu = img[y * W as usize + x];
             assert!((cpu - gpu).abs() < 6e-3, "{coords:?} ({x},{y}): cpu {cpu} gpu {gpu}");
         }
         // Each column is one point: the rows agree.
         assert!((img[5 * W as usize + 40] - img[100 * W as usize + 40]).abs() < 1e-3);
+    }
+}
+
+/// The extended fBm (loop, rotation, erosion, flow, tiling, simplex, fade,
+/// slope outputs) and the Time node on the GPU are the CPU's, at a frame
+/// that is not 0 so the loop and the flow are under way.
+#[test]
+fn the_fbm_extras_and_time_match_the_cpu() {
+    use engine::field::{FbmBasis, FbmMore, FbmOut, TimeKind};
+    let Some(ctx) = ctx() else { return };
+    let mut comp = Compositor::new(ctx.device.clone(), ctx.queue.clone(), 4);
+    comp.ensure_output(W, H);
+    let with = |f: &dyn Fn(&mut FbmMore), mode: FieldFbmMode| {
+        let mut n = fbm(0.1);
+        if let FieldNode::Fbm { more, mode: m, .. } = &mut n {
+            f(more);
+            *m = mode;
+        }
+        n
+    };
+    let mut cases: Vec<(String, FieldNode)> = Vec::new();
+    for mode in FieldFbmMode::ALL {
+        let opts: [(&str, &dyn Fn(&mut FbmMore)); 9] = [
+            ("loop", &|m| m.loop_len = 40.0),
+            ("rotate", &|m| m.rotate = 33.0),
+            ("erosion", &|m| m.erosion = 0.7),
+            ("flow", &|m| m.flow = 2.0),
+            ("tile", &|m| m.tile = [0.5, 0.25]),
+            ("simplex", &|m| m.basis = FbmBasis::Simplex),
+            ("fade", &|m| m.fade = true),
+            ("slope x", &|m| m.out = FbmOut::SlopeX),
+            ("all", &|m| {
+                m.loop_len = 30.0;
+                m.rotate = 20.0;
+                m.erosion = 0.3;
+                m.basis = FbmBasis::Simplex;
+                m.out = FbmOut::SlopeY;
+            }),
+        ];
+        for (name, f) in opts {
+            cases.push((format!("{mode:?} {name}"), with(f, mode)));
+        }
+    }
+    cases.push(("time".into(), FieldNode::Time { kind: TimeKind::Loop, fps: 24.0, length: 50.0 }));
+    for (name, n) in cases {
+        let mut sub = FieldGraph::default();
+        sub.nodes.insert(1, n);
+        sub.out = Some(1);
+        let mut g = comp_of(sub.clone());
+        let Some(NodeKind::Noise(np)) = g.nodes.get_mut(&1) else { unreachable!() };
+        np.time = 17.0;
+        np.speed = 30.0;
+        let fr = np.frame(W as f32);
+        let img = render(&ctx, &mut comp, &g);
+        for (x, y) in [(3usize, 5usize), (40, 17), (128, 64), (200, 100), (250, 120), (77, 3)] {
+            let p = [(x as f32 + 0.5) / W as f32, (y as f32 + 0.5) / W as f32];
+            let cpu = engine::field::eval_frame(&sub, p, 0.0, &fr, 1.0);
+            let gpu = img[y * W as usize + x];
+            let tol = 6e-3 * cpu.abs().max(1.0);
+            assert!((cpu - gpu).abs() < tol, "{name} ({x},{y}): cpu {cpu} gpu {gpu}");
+        }
     }
 }

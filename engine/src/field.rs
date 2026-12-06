@@ -563,6 +563,119 @@ impl WarpMode {
     }
 }
 
+/// What an fBm sums: Perlin gradient noise, or simplex (cheaper per octave
+/// in 3D, no axis-aligned grain; tiling is Perlin's only).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum FbmBasis {
+    #[default]
+    Perlin,
+    Simplex,
+}
+
+/// What an fBm hands on: its value, or the ANALYTIC slope of that value
+/// along x or y (per field unit) — the exact derivative of the sum, where a
+/// Gradient node differentiates numerically.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum FbmOut {
+    #[default]
+    Value,
+    SlopeX,
+    SlopeY,
+}
+
+/// An fBm's further options. Everything here is a uniform (switching any of
+/// it on or off is a param edit); all but `loop_len` and the derivative
+/// outputs are the FLAT projection's only — on a latlong or a position pass
+/// they are ignored, and the loop is the one that carries over.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+pub struct FbmMore {
+    /// Frames after which the evolution repeats exactly (0 = never): each
+    /// octave crossfades two evolution samples a loop apart, the blend
+    /// variance-preserving, so the contrast holds across the loop.
+    pub loop_len: f32,
+    /// Degrees each octave is turned from the last: kills the lattice's
+    /// axis-aligned grain. Socket 10.
+    pub rotate: f32,
+    /// Derivative damping (Quilez's erosion): an octave is quieted where the
+    /// octaves under it are steep, so detail gathers in the valleys and
+    /// ridges read as worn. Socket 11.
+    pub erosion: f32,
+    /// Flow noise: every lattice gradient turns at its own rate as the noise
+    /// evolves, so the field swirls in place rather than sliding through z.
+    /// Radians per unit of evolution. Socket 12.
+    pub flow: f32,
+    /// Fade out the octaves finer than a pixel (they can only alias),
+    /// toward each fold's average so the brightness holds.
+    pub fade: bool,
+    /// Make the noise PERIODIC: it repeats every `tile` field units (0 = not
+    /// on that axis). Exact with a whole-number lacunarity and no rotation.
+    pub tile: [f32; 2],
+    pub basis: FbmBasis,
+    pub out: FbmOut,
+}
+
+impl FbmMore {
+    /// Whether the extended octave loop runs at all (the plain one is the
+    /// image-side fBm's, bit for bit).
+    pub fn on(&self) -> bool {
+        self.loop_len > 0.0
+            || self.rotate != 0.0
+            || self.erosion != 0.0
+            || self.flow != 0.0
+            || self.fade
+            || self.tile[0] > 0.0
+            || self.tile[1] > 0.0
+            || self.basis != FbmBasis::Perlin
+            || self.out != FbmOut::Value
+    }
+}
+
+/// What a Time node reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum TimeKind {
+    /// The comp frame.
+    #[default]
+    Frame,
+    /// The frame over `fps`.
+    Seconds,
+    /// 0..1, round again every `length` frames.
+    Loop,
+}
+
+impl TimeKind {
+    pub const ALL: [TimeKind; 3] = [TimeKind::Frame, TimeKind::Seconds, TimeKind::Loop];
+    pub fn name(self) -> &'static str {
+        match self {
+            TimeKind::Frame => "frame",
+            TimeKind::Seconds => "seconds",
+            TimeKind::Loop => "loop",
+        }
+    }
+}
+
+/// When a field is evaluated: what the CPU knows about the frame and the
+/// shader reads as uniforms. `phase` is the owner's tick times its speed;
+/// `rate` that speed (phase per frame); `px` field units per pixel.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Frame {
+    pub phase: f32,
+    pub tick: f32,
+    pub rate: f32,
+    pub px: f32,
+}
+
+impl Frame {
+    /// Only a phase: no tick, no rate (a loop does not run, a Time reads 0).
+    pub fn still(phase: f32) -> Frame {
+        Frame { phase, ..Default::default() }
+    }
+}
+
 /// What a Transform field node does to the coordinate it hands upstream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -702,7 +815,15 @@ pub enum FieldNode {
         /// from before it.
         #[cfg_attr(feature = "serde", serde(default = "one_f32"))]
         uniform: f32,
+        /// Loops, rotation, erosion, flow, footprint fade, tiling, basis and
+        /// derivative outputs ([`FbmMore`]). All off for an older setup.
+        #[cfg_attr(feature = "serde", serde(default))]
+        more: FbmMore,
     },
+    /// The comp's time as a number: the frame, seconds, or a 0..1 phase that
+    /// loops every `length` frames. Resolved on the CPU per frame (the
+    /// engine has no clock), so it is a uniform like any literal.
+    Time { kind: TimeKind, fps: f32, length: f32 },
     Voronoi {
         mode: VoronoiMode,
         scale: [f32; 2],
@@ -812,6 +933,7 @@ impl Default for FieldNode {
             octaves: 5,
             speed: 1.0,
             uniform: 1.0,
+            more: FbmMore::default(),
         }
     }
 }
@@ -850,6 +972,7 @@ impl FieldNode {
             FieldNode::Warp { .. } => "Warp",
             FieldNode::Seed { .. } => "Seed",
             FieldNode::Xform { .. } => "Transform",
+            FieldNode::Time { .. } => "Time",
             FieldNode::Gradient { .. } => "Gradient",
             FieldNode::Output => "Output",
             FieldNode::MaskIn => "Mask",
@@ -866,6 +989,7 @@ impl FieldNode {
             FieldNode::Coord { .. }
             | FieldNode::Const { .. }
             | FieldNode::Input { .. }
+            | FieldNode::Time { .. }
             | FieldNode::MaskIn => Vec::new(),
             FieldNode::Fbm { .. } => vec![
                 fi("scale x", 0),
@@ -880,6 +1004,9 @@ impl FieldNode {
                 // the noise is sampled. No literal (slot 11 is unused).
                 fi("x", 11),
                 fi("y", 11),
+                fi("rotate", 12),
+                fi("erosion", 13),
+                fi("flow", 14),
             ],
             FieldNode::Voronoi { .. } => vec![
                 fi("scale x", 0),
@@ -945,6 +1072,9 @@ impl FieldNode {
             (FieldNode::Fbm { gain, .. }, 5) => *gain,
             (FieldNode::Fbm { seed, .. }, 6) => *seed,
             (FieldNode::Fbm { uniform, .. }, 7) => *uniform,
+            (FieldNode::Fbm { more, .. }, 10) => more.rotate,
+            (FieldNode::Fbm { more, .. }, 11) => more.erosion,
+            (FieldNode::Fbm { more, .. }, 12) => more.flow,
             (FieldNode::Voronoi { scale, .. }, 0) => scale[0],
             (FieldNode::Voronoi { scale, .. }, 1) => scale[1],
             (FieldNode::Voronoi { jitter, .. }, 2) => *jitter,
@@ -985,6 +1115,9 @@ impl FieldNode {
             (FieldNode::Fbm { gain, .. }, 5) => gain,
             (FieldNode::Fbm { seed, .. }, 6) => seed,
             (FieldNode::Fbm { uniform, .. }, 7) => uniform,
+            (FieldNode::Fbm { more, .. }, 10) => &mut more.rotate,
+            (FieldNode::Fbm { more, .. }, 11) => &mut more.erosion,
+            (FieldNode::Fbm { more, .. }, 12) => &mut more.flow,
             (FieldNode::Voronoi { scale, .. }, 0) => &mut scale[0],
             (FieldNode::Voronoi { scale, .. }, 1) => &mut scale[1],
             (FieldNode::Voronoi { jitter, .. }, 2) => jitter,
@@ -1033,8 +1166,8 @@ impl FieldNode {
     pub fn slots(&self) -> usize {
         match self {
             // fBm's seven drivable params plus its octave count fill two
-            // vec4s exactly, so its mode needs a third lane of its own.
-            FieldNode::Fbm { .. } => 3,
+            // vec4s exactly, its mode a third; [`FbmMore`] three more.
+            FieldNode::Fbm { .. } => 6,
             FieldNode::Voronoi { .. } | FieldNode::Warp { .. } | FieldNode::Shape { .. } | FieldNode::Xform { .. } => 2,
             // Two headers, then the subdivided outline: points 2 per vec4,
             // feathers 4 per vec4. The COUNT is topology (it moves the slot
@@ -1077,6 +1210,7 @@ impl FieldNode {
             FieldNode::Coord { .. }
             | FieldNode::Const { .. }
             | FieldNode::Input { .. }
+            | FieldNode::Time { .. }
             | FieldNode::Fbm { .. }
             | FieldNode::Voronoi { .. }
             | FieldNode::Spline { .. }
@@ -1086,6 +1220,12 @@ impl FieldNode {
 
     /// The node's own numbers, written into `v` at `base` (float index).
     pub fn pack(&self, base: usize, v: &mut [f32]) {
+        self.pack_frame(base, v, &Frame::default())
+    }
+
+    /// [`Self::pack`] at a frame: what a Time node reads and how long an
+    /// fBm's loop is are resolved here.
+    pub fn pack_frame(&self, base: usize, v: &mut [f32], fr: &Frame) {
         let put = |v: &mut [f32], i: usize, x: f32| {
             if base + i < v.len() {
                 v[base + i] = x;
@@ -1116,6 +1256,7 @@ impl FieldNode {
                 octaves,
                 speed,
                 uniform,
+                more,
             } => {
                 put(v, 0, scale[0]);
                 put(v, 1, scale[1]);
@@ -1130,7 +1271,18 @@ impl FieldNode {
                 put(v, 8, mode.code());
                 put(v, 9, speed);
                 put(v, 10, uniform);
+                put(v, 12, more.rotate);
+                put(v, 13, more.erosion);
+                put(v, 14, more.flow);
+                put(v, 15, if more.on() { 1.0 } else { 0.0 });
+                put(v, 16, loop_span(more.loop_len, fr.rate, speed));
+                put(v, 17, more.basis as u32 as f32);
+                put(v, 18, more.out as u32 as f32);
+                put(v, 19, if more.fade { fr.px } else { 0.0 });
+                put(v, 20, more.tile[0].max(0.0));
+                put(v, 21, more.tile[1].max(0.0));
             }
+            FieldNode::Time { kind, fps, length } => put(v, 0, time_value(kind, fps, length, fr.tick)),
             FieldNode::Voronoi { mode, scale, jitter, seed, speed } => {
                 put(v, 0, scale[0]);
                 put(v, 1, scale[1]);
@@ -1226,6 +1378,7 @@ impl FieldNode {
             // The two warp modes read a different number of inputs.
             FieldNode::Warp { mode, .. } => 8 + (*mode as u64) * 16,
             FieldNode::Seed { .. } => 9,
+            FieldNode::Time { .. } => 16,
             // The mode decides how many sockets are read.
             FieldNode::Xform { mode, .. } => 15 + (*mode as u64) * 16,
             FieldNode::Gradient { axis, .. } => 10 + (*axis as u64) * 16,
@@ -1257,10 +1410,32 @@ pub fn slot_map(g: &FieldGraph) -> (BTreeMap<NodeId, usize>, usize) {
 
 /// Pack a whole sub-graph's numbers into the block reserved at `base`.
 pub fn pack(g: &FieldGraph, base: usize, v: &mut [f32]) {
+    pack_frame(g, base, v, &Frame::default())
+}
+
+/// [`pack`] at a frame (see [`Frame`]).
+pub fn pack_frame(g: &FieldGraph, base: usize, v: &mut [f32], fr: &Frame) {
     let (map, _) = slot_map(g);
     for (id, off) in &map {
         if let Some(f) = g.nodes.get(id) {
-            f.pack(base + off * 4, v);
+            f.pack_frame(base + off * 4, v, fr);
+        }
+    }
+}
+
+/// An fBm loop's length in units of its evolution (0 = no loop).
+pub fn loop_span(loop_len: f32, rate: f32, speed: f32) -> f32 {
+    if loop_len > 0.0 { (loop_len * rate * speed).abs() } else { 0.0 }
+}
+
+/// What a Time node reads at `tick`.
+pub fn time_value(kind: TimeKind, fps: f32, length: f32, tick: f32) -> f32 {
+    match kind {
+        TimeKind::Frame => tick,
+        TimeKind::Seconds => tick / fps.max(1e-3),
+        TimeKind::Loop => {
+            let t = tick / length.abs().max(1e-3);
+            t - t.floor()
         }
     }
 }
@@ -1437,6 +1612,168 @@ fn nzf_xform(p: vec2f, c: vec2f, a: f32, b: f32, mode: f32) -> vec2f {
     let h = t * 0.5;
     return c + (vec2f(1.0) - abs((h - floor(h)) * 2.0 - vec2f(1.0))) * per;
 }
+// --- the extended fBm (field graphs only; see `FbmMore`) -------------------
+// `corner_grad`: a corner's gradient, wrapped on `per` cells (> 0), turned
+// by `flow` radians about z one way or the other by its hash.
+fn nzf_corner_grad(c0: vec3f, seed: u32, per: vec2f, flow: f32) -> vec3f {
+    var c = c0;
+    if (per.x > 0.5) { c.x = c.x - per.x * floor(c.x / per.x); }
+    if (per.y > 0.5) { c.y = c.y - per.y * floor(c.y / per.y); }
+    let g = fbm_grad(c, seed);
+    if (flow == 0.0) { return g; }
+    let h = fbm_hash(bitcast<u32>(i32(c.x)) ^ fbm_hash(bitcast<u32>(i32(c.y)) ^ fbm_hash(bitcast<u32>(i32(c.z)) ^ (seed + 4049u))));
+    let r = flow * select(-1.0, 1.0, (h & 1u) == 1u) * (0.5 + f32((h >> 1u) & 255u) / 255.0);
+    let cs = cos(r);
+    let sn = sin(r);
+    return vec3f(cs * g.x - sn * g.y, sn * g.x + cs * g.y, g.z);
+}
+// Perlin noise and its analytic gradient: (value, d/dx, d/dy, d/dz).
+fn nzf_perlind(p: vec3f, seed: u32, per: vec2f, flow: f32) -> vec4f {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    let du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+    var acc = 0.0;
+    var d = vec3f(0.0);
+    for (var k = 0u; k < 8u; k = k + 1u) {
+        let c = vec3f(f32(k & 1u), f32((k >> 1u) & 1u), f32((k >> 2u) & 1u));
+        let g = nzf_corner_grad(i + c, seed, per, flow);
+        let o = f - c;
+        let w = mix(vec3f(1.0) - u, u, c);
+        let dw = mix(-du, du, c);
+        let n = dot(g, o);
+        let ww = w.x * w.y * w.z;
+        acc += n * ww;
+        d += g * ww + n * vec3f(dw.x * w.y * w.z, w.x * dw.y * w.z, w.x * w.y * dw.z);
+    }
+    return vec4f(acc, d) * 1.6;
+}
+// Simplex noise, scaled to Perlin's spread, and its analytic gradient.
+fn nzf_simplexd(p: vec3f, seed: u32, flow: f32) -> vec4f {
+    let s = (p.x + p.y + p.z) / 3.0;
+    let i = floor(p + vec3f(s));
+    let t = (i.x + i.y + i.z) / 6.0;
+    let x0 = p - (i - vec3f(t));
+    let ge = step(x0.yzx, x0);
+    let le = vec3f(1.0) - ge;
+    let i1 = min(ge, le.zxy);
+    let i2 = max(ge, le.zxy);
+    var acc = 0.0;
+    var d = vec3f(0.0);
+    for (var k = 0u; k < 4u; k = k + 1u) {
+        var c = vec3f(0.0);
+        if (k == 1u) { c = i1; } else if (k == 2u) { c = i2; } else if (k == 3u) { c = vec3f(1.0); }
+        let o = x0 - c + vec3f(f32(k) / 6.0);
+        let tt = 0.6 - dot(o, o);
+        if (tt > 0.0) {
+            let g = nzf_corner_grad(i + c, seed, vec2f(0.0), flow);
+            let n = dot(g, o);
+            let t2 = tt * tt;
+            let t4 = t2 * t2;
+            acc += t4 * n;
+            d += t4 * g - 8.0 * t2 * tt * n * o;
+        }
+    }
+    return vec4f(acc, d) * __SIMPLEX_K__;
+}
+fn nzf_knee_slope(x: f32) -> f32 {
+    let k = 0.15;
+    if (x > 1.0 - k) { let d = x - 1.0 + 2.0 * k; return k * k / (d * d); }
+    if (x < k) { let d = 2.0 * k - x; return k * k / (d * d); }
+    return 1.0;
+}
+// `fbmx_cpu`: a = (rotation per octave, erosion, flow angle, loop span),
+// b = (basis, out, tile cells x, y), c = (cells per pixel at octave 0, sx, sy, -).
+fn nzf_fbmx(q: vec3f, oct_in: u32, lac: f32, gn: f32, seed: u32, mode: f32, a: vec4f, b: vec4f, c: vec4f) -> f32 {
+    let oct = clamp(oct_in, 1u, __FBM_MAX__u);
+    let lz = a.w;
+    var t = 0.0;
+    var z0 = q.z;
+    var z1 = q.z;
+    if (lz > 0.0) {
+        t = q.z / lz - floor(q.z / lz);
+        z0 = lz * t;
+        z1 = z0 - lz;
+    }
+    let wl = 1.0 / sqrt((1.0 - t) * (1.0 - t) + t * t);
+    let cr = cos(a.x);
+    let sr = sin(a.x);
+    var rot = mat2x2f(1.0, 0.0, 0.0, 1.0);
+    var amp = 1.0;
+    var freq = 1.0;
+    var sum = 0.0;
+    var norm = 0.0;
+    var norm2 = 0.0;
+    var dsum = vec2f(0.0);
+    var ero = vec2f(0.0);
+    for (var i = 0u; i < oct; i = i + 1u) {
+        let xy = (rot * q.xy) * freq;
+        let s = seed + i * 8191u;
+        // floor(x + 0.5), not round(): WGSL rounds halves to even.
+        let per = floor(b.zw * freq + vec2f(0.5));
+        var n: vec4f;
+        if (b.x == 1.0) { n = nzf_simplexd(vec3f(xy, z0 * freq), s, a.z); } else { n = nzf_perlind(vec3f(xy, z0 * freq), s, per, a.z); }
+        if (lz > 0.0) {
+            var n1: vec4f;
+            if (b.x == 1.0) { n1 = nzf_simplexd(vec3f(xy, z1 * freq), s, a.z); } else { n1 = nzf_perlind(vec3f(xy, z1 * freq), s, per, a.z); }
+            n = (n * (1.0 - t) + n1 * t) * wl;
+        }
+        let dq = freq * (transpose(rot) * n.yz);
+        var fw = 1.0;
+        if (c.x > 0.0) {
+            let e = clamp((c.x * freq - 0.25) / 0.25, 0.0, 1.0);
+            fw = 1.0 - e * e * (3.0 - 2.0 * e);
+        }
+        let v = n.x;
+        let sg = sign(v);
+        var ct = v;
+        var dc = dq;
+        var mean = 0.0;
+        if (mode == 1.0) {
+            ct = abs(v);
+            dc = sg * dq;
+            mean = __MEAN_TURB__;
+        } else if (mode == 2.0) {
+            let r = 1.0 - abs(v);
+            ct = r * r;
+            dc = -2.0 * r * sg * dq;
+            mean = __MEAN_RIDGE__;
+        }
+        ct = mean + (ct - mean) * fw;
+        dc = dc * fw;
+        var damp = 1.0;
+        if (a.y != 0.0) {
+            ero += n.yz;
+            damp = 1.0 / (1.0 + a.y * dot(ero, ero));
+        }
+        sum += ct * amp * damp;
+        dsum += dc * amp * damp;
+        norm += amp;
+        norm2 += amp * amp;
+        amp *= gn;
+        freq *= lac;
+        rot = mat2x2f(cr, sr, -sr, cr) * rot;
+    }
+    var x: f32;
+    var k: f32;
+    if (mode == 0.0) {
+        let n2 = max(sqrt(norm2), 1e-6);
+        x = 0.5 + 0.5 * sum / n2 * 1.3;
+        k = 0.65 / n2;
+    } else if (mode == 1.0) {
+        let nn = max(norm, 1e-6);
+        x = sum / nn * 2.0;
+        k = 2.0 / nn;
+    } else {
+        let nn = max(norm, 1e-6);
+        x = (sum / nn - 0.25) * 1.42;
+        k = 1.42 / nn;
+    }
+    if (b.y == 0.0) { return fbm_knee(x); }
+    let ks = nzf_knee_slope(x) * k;
+    if (b.y == 1.0) { return ks * dsum.x / c.y; }
+    return ks * dsum.y / c.z;
+}
 // Codes are `MathOp as u32`. The op is a uniform, so the branch is the
 // same for every pixel.
 fn nzf_math(a: f32, b: f32, k: f32, op: f32) -> f32 {
@@ -1475,6 +1812,16 @@ fn nzf_math(a: f32, b: f32, k: f32, op: f32) -> f32 {
     return max(a, b) + h * h * kk * 0.25;
 }
 "#;
+
+/// [`FIELD_WGSL`] with its constants filled in: what the shader prelude
+/// carries.
+pub fn field_wgsl() -> String {
+    FIELD_WGSL
+        .replace("__FBM_MAX__", &FBM_MAX_OCTAVES.to_string())
+        .replace("__SIMPLEX_K__", &format!("{SIMPLEX_K:?}"))
+        .replace("__MEAN_TURB__", &format!("{MEAN_TURB:?}"))
+        .replace("__MEAN_RIDGE__", &format!("{MEAN_RIDGE:?}"))
+}
 
 /// Compile a noise sub-graph into WGSL functions.
 ///
@@ -1678,10 +2025,12 @@ fn emit(
                 // All three axes are the surface's, so the evolution is a
                 // FOURTH. Scale x sizes the features round the axis, scale
                 // y along it.
+                // Only the loop of [`FbmMore`] carries over to 3D.
                 writeln!(
                     body,
-                    "    return nzs_fbm(vec3f(({p}.x + ox) / sx, ({p}.y + oy) / sy, {p}.z / sx), ({phase}) * P.v[{}u].y, u32(P.v[{}u].w), lac, gn, u32(max(sdv, 0.0)), P.v[{}u].x);",
+                    "    return nzs_fbm(vec3f(({p}.x + ox) / sx, ({p}.y + oy) / sy, {p}.z / sx), ({phase}) * P.v[{}u].y, P.v[{}u].x, u32(P.v[{}u].w), lac, gn, u32(max(sdv, 0.0)), P.v[{}u].x);",
                     b + 2,
+                    b + 4,
                     b + 1,
                     b + 2
                 )
@@ -1695,6 +2044,27 @@ fn emit(
                     b + 2
                 )
                 .unwrap();
+                // The extended loop only when something in it is on (a
+                // uniform), or a socket of it is wired (then always).
+                let wired_more = (10..=12).any(|i| driver[i].is_some());
+                let ext = if wired_more { "1.0".to_string() } else { format!("P.v[{}u].w", b + 3) };
+                writeln!(body, "    if ({ext} > 0.5) {{").unwrap();
+                writeln!(body, "        let tl = P.v[{}u].xy;", b + 5).unwrap();
+                writeln!(body, "        let per = select(vec2f(0.0), floor(tl / vec2f(sx, sy) + vec2f(0.5)), tl > vec2f(0.0));").unwrap();
+                writeln!(
+                    body,
+                    "        return nzf_fbmx(q, u32(P.v[{b1}u].w), lac, gn, u32(max(sdv, 0.0)), P.v[{b2}u].x, \
+                     vec4f(radians({rot}), {ero}, {flw} * q.z, P.v[{b4}u].x), vec4f(P.v[{b4}u].y, P.v[{b4}u].z, per), \
+                     vec4f(P.v[{b4}u].w / min(sx, sy), sx, sy, 0.0));",
+                    b1 = b + 1,
+                    b2 = b + 2,
+                    b4 = b + 4,
+                    rot = arg(10, "p"),
+                    ero = arg(11, "p"),
+                    flw = arg(12, "p"),
+                )
+                .unwrap();
+                writeln!(body, "    }}").unwrap();
                 writeln!(
                     body,
                     "    return fbm_core(q, u32(P.v[{}u].w), lac, gn, u32(max(sdv, 0.0)), P.v[{}u].x);",
@@ -1703,6 +2073,9 @@ fn emit(
                 )
                 .unwrap();
             }
+        }
+        FieldNode::Time { .. } => {
+            writeln!(body, "    return {};", lit(0)).unwrap();
         }
         FieldNode::Voronoi { .. } => {
             writeln!(body, "    let sx = max(abs({}), 1e-5);", arg(0, "p")).unwrap();
@@ -1989,8 +2362,8 @@ mod tests {
         let (map, total) = slot_map(&g);
         assert_eq!(map[&1], 0);
         assert_eq!(map[&2], 1, "Const takes one vec4");
-        assert_eq!(map[&3], 4, "fBm takes three: seven drivable params, octaves, mode");
-        assert_eq!(total, 5);
+        assert_eq!(map[&3], 7, "fBm takes six: seven drivable params, octaves, mode, its extras");
+        assert_eq!(total, 8);
     }
 
     /// A disabled node is bypassed, on the CPU and in the code: a Remap hands
@@ -2162,6 +2535,202 @@ pub fn fbm_knee(x: f32) -> f32 {
     x
 }
 
+/// A lattice corner's gradient for the extended fBm: `grad3`, the corner
+/// wrapped on `per` cells where per > 0, turned by `flow` radians about z
+/// one way or the other by its hash. `nzf_corner_grad` in the shader.
+fn corner_grad(c0: [f32; 3], seed: u32, per: [f32; 2], flow: f32) -> [f32; 3] {
+    let mut c = c0;
+    for a in 0..2 {
+        if per[a] > 0.5 {
+            c[a] -= per[a] * (c[a] / per[a]).floor();
+        }
+    }
+    let g = grad3(c, seed);
+    if flow == 0.0 {
+        return g;
+    }
+    let z = |x: f32| (x as i32) as u32;
+    let h = hash_u32(z(c[0]) ^ hash_u32(z(c[1]) ^ hash_u32(z(c[2]) ^ seed.wrapping_add(4049))));
+    let sgn = if h & 1 == 1 { 1.0 } else { -1.0 };
+    let r = flow * sgn * (0.5 + ((h >> 1) & 255) as f32 / 255.0);
+    let (sn, cs) = (r.sin(), r.cos());
+    [cs * g[0] - sn * g[1], sn * g[0] + cs * g[1], g[2]]
+}
+
+/// Perlin noise and its analytic gradient: (value, d/dx, d/dy, d/dz).
+fn perlin_d(p: [f32; 3], seed: u32, per: [f32; 2], flow: f32) -> [f32; 4] {
+    let i = p.map(f32::floor);
+    let f = [p[0] - i[0], p[1] - i[1], p[2] - i[2]];
+    let u = f.map(|t| t * t * t * (t * (t * 6.0 - 15.0) + 10.0));
+    let du = f.map(|t| 30.0 * t * t * (t * (t - 2.0) + 1.0));
+    let mut acc = 0.0f32;
+    let mut d = [0.0f32; 3];
+    for k in 0..8u32 {
+        let c = [(k & 1) as f32, ((k >> 1) & 1) as f32, ((k >> 2) & 1) as f32];
+        let g = corner_grad([i[0] + c[0], i[1] + c[1], i[2] + c[2]], seed, per, flow);
+        let o = [f[0] - c[0], f[1] - c[1], f[2] - c[2]];
+        let w: [f32; 3] = std::array::from_fn(|a| (1.0 - u[a]) * (1.0 - c[a]) + u[a] * c[a]);
+        let dw: [f32; 3] = std::array::from_fn(|a| -du[a] * (1.0 - c[a]) + du[a] * c[a]);
+        let n = g[0] * o[0] + g[1] * o[1] + g[2] * o[2];
+        let ww = w[0] * w[1] * w[2];
+        acc += n * ww;
+        let dd = [dw[0] * w[1] * w[2], w[0] * dw[1] * w[2], w[0] * w[1] * dw[2]];
+        for a in 0..3 {
+            d[a] += g[a] * ww + n * dd[a];
+        }
+    }
+    [acc * 1.6, d[0] * 1.6, d[1] * 1.6, d[2] * 1.6]
+}
+
+/// Simplex noise (scaled to Perlin's spread) and its analytic gradient.
+fn simplex_d(p: [f32; 3], seed: u32, flow: f32) -> [f32; 4] {
+    let s = (p[0] + p[1] + p[2]) / 3.0;
+    let i = [(p[0] + s).floor(), (p[1] + s).floor(), (p[2] + s).floor()];
+    let t = (i[0] + i[1] + i[2]) / 6.0;
+    let x0 = [p[0] - (i[0] - t), p[1] - (i[1] - t), p[2] - (i[2] - t)];
+    let ge: [f32; 3] = std::array::from_fn(|a| if x0[a] >= x0[(a + 1) % 3] { 1.0 } else { 0.0 });
+    let le = ge.map(|x| 1.0 - x);
+    let i1: [f32; 3] = std::array::from_fn(|a| ge[a].min(le[(a + 2) % 3]));
+    let i2: [f32; 3] = std::array::from_fn(|a| ge[a].max(le[(a + 2) % 3]));
+    let (mut acc, mut d) = (0.0f32, [0.0f32; 3]);
+    for k in 0..4u32 {
+        let c = match k {
+            0 => [0.0; 3],
+            1 => i1,
+            2 => i2,
+            _ => [1.0; 3],
+        };
+        let o: [f32; 3] = std::array::from_fn(|a| x0[a] - c[a] + k as f32 / 6.0);
+        let tt = 0.6 - (o[0] * o[0] + o[1] * o[1] + o[2] * o[2]);
+        if tt > 0.0 {
+            let g = corner_grad([i[0] + c[0], i[1] + c[1], i[2] + c[2]], seed, [0.0; 2], flow);
+            let n = g[0] * o[0] + g[1] * o[1] + g[2] * o[2];
+            let t2 = tt * tt;
+            let t4 = t2 * t2;
+            acc += t4 * n;
+            for a in 0..3 {
+                d[a] += t4 * g[a] - 8.0 * t2 * tt * n * o[a];
+            }
+        }
+    }
+    [acc * SIMPLEX_K, d[0] * SIMPLEX_K, d[1] * SIMPLEX_K, d[2] * SIMPLEX_K]
+}
+
+/// Simplex's raw sum times this has Perlin's (x1.6) standard deviation, so
+/// the fBm's normalisation holds for either basis. Measured.
+const SIMPLEX_K: f32 = 32.43;
+/// The average of a rectified octave, |n| (turbulence) and (1 - |n|)^2
+/// (ridged): what a faded octave settles to so the brightness holds.
+/// Measured over the Perlin noise.
+const MEAN_TURB: f32 = 0.25;
+const MEAN_RIDGE: f32 = 0.594;
+
+/// The knee's slope at `x` (`fbm_knee`'s derivative).
+fn knee_slope(x: f32) -> f32 {
+    let k = 0.15f32;
+    if x > 1.0 - k {
+        let d = x - 1.0 + 2.0 * k;
+        return k * k / (d * d);
+    }
+    if x < k {
+        let d = 2.0 * k - x;
+        return k * k / (d * d);
+    }
+    1.0
+}
+
+/// The extended octave loop (`nzf_fbmx`): `a` = (rotation radians per
+/// octave, erosion, flow angle, loop span), `b` = (basis, out, tile cells
+/// x, y), `c` = (cells per pixel at octave 0 or 0, sx, sy, -).
+#[allow(clippy::too_many_arguments)]
+fn fbmx_cpu(q: [f32; 3], oct: u32, lac: f32, gn: f32, seed: u32, mode: f32, a: [f32; 4], b: [f32; 4], c: [f32; 4]) -> f32 {
+    let oct = oct.clamp(1, FBM_MAX_OCTAVES);
+    let lz = a[3];
+    let (mut t, mut z0, mut z1) = (0.0f32, q[2], q[2]);
+    if lz > 0.0 {
+        t = q[2] / lz - (q[2] / lz).floor();
+        z0 = lz * t;
+        z1 = z0 - lz;
+    }
+    let wl = 1.0 / ((1.0 - t) * (1.0 - t) + t * t).sqrt();
+    let (cr, sr) = (a[0].cos(), a[0].sin());
+    // Cumulative rotation, column-major like WGSL's mat2x2f(c0, c1).
+    let mut rot = [1.0f32, 0.0, 0.0, 1.0];
+    let (mut amp, mut freq) = (1.0f32, 1.0f32);
+    let (mut sum, mut norm, mut norm2) = (0.0f32, 0.0f32, 0.0f32);
+    let mut dsum = [0.0f32; 2];
+    let mut ero = [0.0f32; 2];
+    for i in 0..oct {
+        let x = (rot[0] * q[0] + rot[2] * q[1]) * freq;
+        let y = (rot[1] * q[0] + rot[3] * q[1]) * freq;
+        let s = seed.wrapping_add(i * 8191);
+        let per = [(b[2] * freq + 0.5).floor(), (b[3] * freq + 0.5).floor()];
+        let at = |z: f32| {
+            if b[0] == 1.0 {
+                simplex_d([x, y, z * freq], s, a[2])
+            } else {
+                perlin_d([x, y, z * freq], s, per, a[2])
+            }
+        };
+        let mut n = at(z0);
+        if lz > 0.0 {
+            let n1 = at(z1);
+            n = std::array::from_fn(|k| (n[k] * (1.0 - t) + n1[k] * t) * wl);
+        }
+        // Back to q's axes: d/dq = freq * rot^T * d/d(octave point).
+        let dq = [
+            freq * (rot[0] * n[1] + rot[1] * n[2]),
+            freq * (rot[2] * n[1] + rot[3] * n[2]),
+        ];
+        let fw = if c[0] > 0.0 {
+            let f = c[0] * freq;
+            let e = ((f - 0.25) / 0.25).clamp(0.0, 1.0);
+            1.0 - e * e * (3.0 - 2.0 * e)
+        } else {
+            1.0
+        };
+        let v = n[0];
+        let sg = if v > 0.0 { 1.0 } else if v < 0.0 { -1.0 } else { 0.0 };
+        let (mut ct, mut dc, mean) = if mode == 1.0 {
+            (v.abs(), [sg * dq[0], sg * dq[1]], MEAN_TURB)
+        } else if mode == 2.0 {
+            let r = 1.0 - v.abs();
+            (r * r, [-2.0 * r * sg * dq[0], -2.0 * r * sg * dq[1]], MEAN_RIDGE)
+        } else {
+            (v, dq, 0.0)
+        };
+        ct = mean + (ct - mean) * fw;
+        dc = [dc[0] * fw, dc[1] * fw];
+        let mut damp = 1.0;
+        if a[1] != 0.0 {
+            ero = [ero[0] + n[1], ero[1] + n[2]];
+            damp = 1.0 / (1.0 + a[1] * (ero[0] * ero[0] + ero[1] * ero[1]));
+        }
+        sum += ct * amp * damp;
+        dsum = [dsum[0] + dc[0] * amp * damp, dsum[1] + dc[1] * amp * damp];
+        norm += amp;
+        norm2 += amp * amp;
+        amp *= gn;
+        freq *= lac;
+        rot = [cr * rot[0] - sr * rot[1], sr * rot[0] + cr * rot[1], cr * rot[2] - sr * rot[3], sr * rot[2] + cr * rot[3]];
+    }
+    let (x, k) = if mode == 0.0 {
+        let n2 = norm2.sqrt().max(1e-6);
+        (0.5 + 0.5 * sum / n2 * 1.3, 0.65 / n2)
+    } else if mode == 1.0 {
+        let nn = norm.max(1e-6);
+        (sum / nn * 2.0, 2.0 / nn)
+    } else {
+        let nn = norm.max(1e-6);
+        ((sum / nn - 0.25) * 1.42, 1.42 / nn)
+    };
+    if b[1] == 0.0 {
+        return fbm_knee(x);
+    }
+    let ks = knee_slope(x) * k;
+    if b[1] == 1.0 { ks * dsum[0] / c[1] } else { ks * dsum[1] / c[2] }
+}
+
 fn cell_point(c: [f32; 2], jit: f32, seed: u32, t: f32) -> [f32; 2] {
     let h = hash_u32((c[0] as i32) as u32 ^ hash_u32((c[1] as i32) as u32 ^ seed));
     let rx = (h & 0xffff) as f32 / 65535.0;
@@ -2275,8 +2844,14 @@ pub(crate) fn math_k_cpu(a: f32, b: f32, k: f32, op: MathOp) -> f32 {
 /// the width. Returns 0 for an empty graph or a cycle, exactly as the
 /// compiled version renders black for one.
 pub fn eval_cpu(g: &FieldGraph, p: [f32; 2], seed: f32, phase: f32, mask: f32) -> f32 {
+    eval_frame(g, p, seed, &Frame::still(phase), mask)
+}
+
+/// [`eval_cpu`] at a whole [`Frame`]: a Time node and an fBm's loop read
+/// its tick and rate, a footprint fade its pixel size.
+pub fn eval_frame(g: &FieldGraph, p: [f32; 2], seed: f32, fr: &Frame, mask: f32) -> f32 {
     match g.output() {
-        Some(out) => eval_node(g, out, p, seed, phase, mask, 0),
+        Some(out) => eval_node(g, out, p, seed, fr, mask, 0),
         None => 0.0,
     }
 }
@@ -2286,7 +2861,7 @@ fn eval_node(
     node: NodeId,
     p: [f32; 2],
     sd: f32,
-    phase: f32,
+    fr: &Frame,
     mask: f32,
     depth: u32,
 ) -> f32 {
@@ -2300,14 +2875,14 @@ fn eval_node(
         return match f.bypass() {
             Bypass::Input => g
                 .input_of(node, 0)
-                .map(|src| eval_node(g, src, p, sd, phase, mask, depth + 1))
+                .map(|src| eval_node(g, src, p, sd, fr, mask, depth + 1))
                 .unwrap_or_else(|| f.unwired(0)),
             Bypass::Zero => 0.0,
             Bypass::One => 1.0,
         };
     }
-    eval_one(f, p, sd, phase, mask, &mut |i, q, s| {
-        g.input_of(node, i).map(|src| eval_node(g, src, q, s, phase, mask, depth + 1))
+    eval_one(f, p, sd, fr, mask, &mut |i, q, s| {
+        g.input_of(node, i).map(|src| eval_node(g, src, q, s, fr, mask, depth + 1))
     })
 }
 
@@ -2325,11 +2900,12 @@ pub fn eval_one(
     f: &FieldNode,
     p: [f32; 2],
     sd: f32,
-    phase: f32,
+    fr: &Frame,
     mask: f32,
     input: &mut dyn FnMut(usize, [f32; 2], f32) -> Option<f32>,
 ) -> f32 {
     let src_port = f.has_source();
+    let phase = fr.phase;
     // Input `i` at coordinate `q`: its driver, or the literal it overrides.
     macro_rules! arg {
         ($i:expr, $q:expr, $lit:expr) => {
@@ -2351,7 +2927,8 @@ pub fn eval_one(
             }
         }
         FieldNode::Const { value, .. } | FieldNode::Input { value, .. } => value,
-        FieldNode::Fbm { mode, scale, offset, lacunarity, gain, seed, octaves, speed, uniform } => {
+        FieldNode::Time { kind, fps, length } => time_value(kind, fps, length, fr.tick),
+        FieldNode::Fbm { mode, scale, offset, lacunarity, gain, seed, octaves, speed, uniform, more } => {
             let pc = [input(8, p, sd).unwrap_or(p[0]), input(9, p, sd).unwrap_or(p[1])];
             let su = arg!(7, p, uniform);
             let sx = (arg!(0, p, scale[0]) * su).abs().max(1e-5);
@@ -2361,14 +2938,29 @@ pub fn eval_one(
             let lac = arg!(4, p, lacunarity);
             let gn = arg!(5, p, gain);
             let sdv = arg!(6, p, seed) + sd;
-            fbm_cpu(
-                [(pc[0] + ox) / sx, (pc[1] + oy) / sy, phase * speed],
-                octaves,
-                lac,
-                gn,
-                sdv.max(0.0) as u32,
-                mode.code(),
-            )
+            let q = [(pc[0] + ox) / sx, (pc[1] + oy) / sy, phase * speed];
+            let (rot, ero, flw) = (arg!(10, p, more.rotate), arg!(11, p, more.erosion), arg!(12, p, more.flow));
+            let wired_more = (10..=12).any(|i| input(i, p, sd).is_some());
+            if more.on() || wired_more {
+                let tl = more.tile.map(|t| t.max(0.0));
+                let per = [
+                    if tl[0] > 0.0 { (tl[0] / sx + 0.5).floor() } else { 0.0 },
+                    if tl[1] > 0.0 { (tl[1] / sy + 0.5).floor() } else { 0.0 },
+                ];
+                let px = if more.fade { fr.px } else { 0.0 };
+                return fbmx_cpu(
+                    q,
+                    octaves,
+                    lac,
+                    gn,
+                    sdv.max(0.0) as u32,
+                    mode.code(),
+                    [rot.to_radians(), ero, flw * q[2], loop_span(more.loop_len, fr.rate, speed)],
+                    [more.basis as u32 as f32, more.out as u32 as f32, per[0], per[1]],
+                    [px / sx.min(sy), sx, sy, 0.0],
+                );
+            }
+            fbm_cpu(q, octaves, lac, gn, sdv.max(0.0) as u32, mode.code())
         }
         FieldNode::Voronoi { mode, scale, jitter, seed, speed } => {
             let pc = [input(4, p, sd).unwrap_or(p[0]), input(5, p, sd).unwrap_or(p[1])];
@@ -2567,7 +3159,8 @@ mod uniform_scale_tests {
             assert!((a - b).abs() < 1e-5, "{a} vs {b} at {p:?}");
         }
         assert_eq!(base.inputs()[7].name, "scale");
-        assert_eq!(base.inputs().len(), 8, "older sockets keep their index");
+        let names: Vec<&str> = base.inputs().iter().map(|i| i.name).collect();
+        assert_eq!(names[..8], ["scale x", "scale y", "offset x", "offset y", "lacunarity", "gain", "seed", "scale"], "older sockets keep their index");
     }
 
     #[cfg(feature = "serde")]
@@ -2887,5 +3480,163 @@ mod coord_tests {
             *mode = XformMode::Rotate;
         }
         assert_eq!(n.literal(3), Some(90.0));
+    }
+}
+
+#[cfg(test)]
+mod more_tests {
+    use super::*;
+
+    fn fbm_with(f: impl FnOnce(&mut FbmMore)) -> FieldGraph {
+        let mut n = FieldNode::default();
+        if let FieldNode::Fbm { more, .. } = &mut n {
+            f(more);
+        }
+        let mut g = FieldGraph::default();
+        g.nodes.insert(1, n);
+        g.out = Some(1);
+        g
+    }
+
+    #[test]
+    fn the_derivative_noises_are_the_noise_and_its_slope() {
+        let e = 1e-3;
+        for k in 0..30 {
+            let p = [k as f32 * 0.37 + 0.1, k as f32 * -0.21 + 3.3, k as f32 * 0.13];
+            let n = perlin_d(p, 5, [0.0; 2], 0.0);
+            assert!((n[0] - noise3(p, 5)).abs() < 1e-5, "the value is Perlin's");
+            for (name, f) in [
+                ("perlin", &(|q| perlin_d(q, 5, [0.0; 2], 0.7)) as &dyn Fn([f32; 3]) -> [f32; 4]),
+                ("simplex", &|q| simplex_d(q, 5, 0.7)),
+            ] {
+                let d = f(p);
+                for a in 0..3 {
+                    let (mut hi, mut lo) = (p, p);
+                    hi[a] += e;
+                    lo[a] -= e;
+                    let fd = (f(hi)[0] - f(lo)[0]) / (2.0 * e);
+                    assert!((fd - d[a + 1]).abs() < 2e-2, "{name} axis {a}: {fd} vs {}", d[a + 1]);
+                }
+            }
+        }
+    }
+
+    /// With every option at its neutral value the extended loop is the
+    /// plain one, so switching it on is not a jump.
+    #[test]
+    fn the_extended_loop_starts_where_the_plain_one_is() {
+        let plain = fbm_with(|_| {});
+        let ext = fbm_with(|m| m.fade = true); // px 0: nothing fades
+        for p in [[0.1, 0.2], [0.6, 0.31], [0.93, 0.05]] {
+            let (a, b) = (eval_cpu(&plain, p, 0.0, 0.3, 1.0), eval_cpu(&ext, p, 0.0, 0.3, 1.0));
+            assert!((a - b).abs() < 1e-4, "{a} vs {b}");
+        }
+    }
+
+    #[test]
+    fn a_loop_comes_back_to_where_it_began() {
+        let g = fbm_with(|m| m.loop_len = 48.0);
+        let at = |tick: f32| {
+            let fr = Frame { phase: tick * 0.01, tick, rate: 0.01, px: 0.0 };
+            eval_frame(&g, [0.3, 0.2], 0.0, &fr, 1.0)
+        };
+        assert!((at(0.0) - at(48.0)).abs() < 1e-4);
+        assert!((at(47.999) - at(48.0)).abs() < 1e-3, "no jump at the seam");
+        assert!((at(0.0) - at(24.0)).abs() > 1e-3, "it moves between");
+        // On the sphere too.
+        let at3 = |tick: f32| {
+            let fr = Frame { phase: tick * 0.01, tick, rate: 0.01, px: 0.0 };
+            sphere::eval_frame(&g, [0.1, 0.05, 0.12], 1.0, 0.0, &fr, 1.0)
+        };
+        assert!((at3(5.0) - at3(53.0)).abs() < 1e-4);
+        assert!((at3(5.0) - at3(29.0)).abs() > 1e-3);
+    }
+
+    #[test]
+    fn a_tiled_fbm_repeats() {
+        // scale 0.25: a tile of 1.0 is four lattice cells.
+        let g = fbm_with(|m| m.tile = [1.0, 0.5]);
+        for p in [[0.13, 0.2], [0.71, 0.44]] {
+            let a = eval_cpu(&g, p, 0.0, 0.0, 1.0);
+            assert!((a - eval_cpu(&g, [p[0] + 1.0, p[1]], 0.0, 0.0, 1.0)).abs() < 1e-4);
+            assert!((a - eval_cpu(&g, [p[0], p[1] + 0.5], 0.0, 0.0, 1.0)).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn the_slope_outputs_are_the_values_slope() {
+        for mode in FieldFbmMode::ALL {
+            let set = |g: &mut FieldGraph, out| {
+                if let Some(FieldNode::Fbm { more, mode: m, .. }) = g.nodes.get_mut(&1) {
+                    more.out = out;
+                    more.rotate = 25.0;
+                    *m = mode;
+                }
+            };
+            let mut v = fbm_with(|_| {});
+            set(&mut v, FbmOut::Value);
+            let (mut sx, mut sy) = (v.clone(), v.clone());
+            set(&mut sx, FbmOut::SlopeX);
+            set(&mut sy, FbmOut::SlopeY);
+            let e = 1e-4;
+            let mut checked = 0;
+            for k in 0..20 {
+                let p = [0.05 + k as f32 * 0.047, 0.4 - k as f32 * 0.017];
+                let f = |q: [f32; 2]| eval_cpu(&v, q, 0.0, 0.0, 1.0);
+                let fx = (f([p[0] + e, p[1]]) - f([p[0] - e, p[1]])) / (2.0 * e);
+                let fy = (f([p[0], p[1] + e]) - f([p[0], p[1] - e])) / (2.0 * e);
+                let (ax, ay) = (eval_cpu(&sx, p, 0.0, 0.0, 1.0), eval_cpu(&sy, p, 0.0, 0.0, 1.0));
+                // A rectified fold has a crease where the noise crosses 0.
+                if mode != FieldFbmMode::Fbm && (fx - ax).abs() > 0.05 * fx.abs().max(1.0) {
+                    continue;
+                }
+                assert!((fx - ax).abs() < 0.05 * fx.abs().max(1.0), "{mode:?} x at {p:?}: {fx} vs {ax}");
+                assert!((fy - ay).abs() < 0.05 * fy.abs().max(1.0), "{mode:?} y at {p:?}: {fy} vs {ay}");
+                checked += 1;
+            }
+            assert!(checked > 12, "{mode:?}: only {checked} points checked");
+        }
+    }
+
+    #[test]
+    fn rotation_erosion_flow_simplex_and_fade_each_change_the_field() {
+        let plain = fbm_with(|_| {});
+        let cases: Vec<(&str, FieldGraph)> = vec![
+            ("rotate", fbm_with(|m| m.rotate = 30.0)),
+            ("erosion", fbm_with(|m| m.erosion = 1.0)),
+            ("flow", fbm_with(|m| m.flow = 3.0)),
+            ("simplex", fbm_with(|m| m.basis = FbmBasis::Simplex)),
+        ];
+        for (name, g) in cases {
+            let mut diff = 0.0f32;
+            for k in 0..20 {
+                let p = [k as f32 * 0.05, 0.3];
+                let v = eval_cpu(&g, p, 0.0, 0.5, 1.0);
+                assert!(v > 0.0 && v < 1.0, "{name}: {v}");
+                diff += (v - eval_cpu(&plain, p, 0.0, 0.5, 1.0)).abs();
+            }
+            assert!(diff > 0.05, "{name} did nothing");
+        }
+        // A pixel as big as the whole lattice cell fades every octave but
+        // the first toward the middle.
+        let g = fbm_with(|m| m.fade = true);
+        let fr = Frame { px: 0.5, ..Frame::default() };
+        let spread = |fr: &Frame| {
+            let v: Vec<f32> = (0..50).map(|k| eval_frame(&g, [k as f32 * 0.021, 0.2], 0.0, fr, 1.0)).collect();
+            v.windows(2).map(|w| (w[1] - w[0]).abs()).sum::<f32>()
+        };
+        assert!(spread(&fr) < spread(&Frame::default()) * 0.7, "the fine octaves did not fade");
+    }
+
+    #[test]
+    fn time_reads_the_frame() {
+        let fr = Frame { tick: 30.0, ..Frame::default() };
+        let t = |kind| eval_one(&FieldNode::Time { kind, fps: 24.0, length: 20.0 }, [0.0; 2], 0.0, &fr, 1.0, &mut |_, _, _| None);
+        assert_eq!(t(TimeKind::Frame), 30.0);
+        assert_eq!(t(TimeKind::Seconds), 1.25);
+        assert!((t(TimeKind::Loop) - 0.5).abs() < 1e-6);
+        let mut v = [0.0f32; 4];
+        FieldNode::Time { kind: TimeKind::Loop, fps: 24.0, length: 20.0 }.pack_frame(0, &mut v, &fr);
+        assert!((v[0] - 0.5).abs() < 1e-6, "packed as a uniform");
     }
 }

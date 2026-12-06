@@ -114,6 +114,7 @@ fn fbm(scale: [f32; 2], seed: f32) -> FieldNode {
         octaves: 4,
         speed: 1.0,
         uniform: 1.0,
+        more: Default::default(),
     }
 }
 
@@ -195,6 +196,20 @@ fn cases() -> Vec<(&'static str, NoiseParams)> {
             ),
         ),
         (
+            "loop",
+            noise(
+                vec![(1, {
+                    let mut f = fbm([0.1, 0.1], 0.0);
+                    if let FieldNode::Fbm { more, .. } = &mut f {
+                        more.loop_len = 5.0;
+                    }
+                    f
+                })],
+                vec![],
+                1,
+            ),
+        ),
+        (
             "coord sockets",
             noise(
                 vec![(1, fbm([0.1, 0.1], 0.0)), (2, fbm([0.3, 0.3], 9.0))],
@@ -215,7 +230,7 @@ fn latlong(ctx: &engine::GpuContext, comp: &mut Compositor, p: NoiseParams) -> V
 
 fn cpu(p: &NoiseParams, u: f32, v: f32) -> f32 {
     let q = field::sphere::of_flat([u * p.scale, v * 0.5 * p.scale], p.scale);
-    field::sphere::eval_cpu(&p.graph, q, p.scale, p.seed, p.phase(), 1.0)
+    field::sphere::eval_frame(&p.graph, q, p.scale, p.seed, &p.frame(W as f32), 1.0)
 }
 
 #[test]

@@ -152,6 +152,7 @@ pub(crate) fn panel(
             octaves,
             speed,
             uniform,
+            more,
         } => {
             ui.horizontal(|ui| {
                 for m in FieldFbmMode::ALL {
@@ -187,6 +188,46 @@ pub(crate) fn panel(
                     *octaves = o.round() as u32;
                 }
             }
+            egui::CollapsingHeader::new(egui::RichText::new("more").small())
+                .id_salt(("fbm-more", node))
+                .default_open(more.on())
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add_sized([76.0, 16.0], egui::Label::new(egui::RichText::new("basis").small()));
+                        for b in [FbmBasis::Perlin, FbmBasis::Simplex] {
+                            let n = if b == FbmBasis::Perlin { "perlin" } else { "simplex" };
+                            ui.selectable_value(&mut more.basis, b, egui::RichText::new(n).small());
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add_sized([76.0, 16.0], egui::Label::new(egui::RichText::new("output").small()));
+                        for (o, n) in [(FbmOut::Value, "value"), (FbmOut::SlopeX, "slope x"), (FbmOut::SlopeY, "slope y")] {
+                            ui.selectable_value(&mut more.out, o, egui::RichText::new(n).small())
+                                .on_hover_text("the exact derivative of the value, per field unit");
+                        }
+                    });
+                    row(ui, rcx, "rotate", &mut more.rotate, -180.0, 180.0, Some(10));
+                    row(ui, rcx, "erosion", &mut more.erosion, 0.0, 4.0, Some(11));
+                    row(ui, rcx, "flow", &mut more.flow, -8.0, 8.0, Some(12));
+                    row(ui, rcx, "loop frames", &mut more.loop_len, 0.0, 480.0, None);
+                    row(ui, rcx, "tile x", &mut more.tile[0], 0.0, 4.0, None);
+                    row(ui, rcx, "tile y", &mut more.tile[1], 0.0, 4.0, None);
+                    ui.checkbox(&mut more.fade, egui::RichText::new("fade sub-pixel octaves").small());
+                    ui.weak("loop: the evolution repeats every so many frames · tile: repeats every so many units");
+                });
+        }
+        FieldNode::Time { kind, fps, length } => {
+            ui.horizontal(|ui| {
+                for k in TimeKind::ALL {
+                    ui.selectable_value(kind, k, k.name());
+                }
+            });
+            match *kind {
+                TimeKind::Frame => {}
+                TimeKind::Seconds => row(ui, rcx, "fps", fps, 1.0, 120.0, None),
+                TimeKind::Loop => row(ui, rcx, "length", length, 1.0, 480.0, None),
+            }
+            ui.weak("the comp's time, as a number to wire into any socket");
         }
         FieldNode::Voronoi { mode, scale, jitter, seed, speed } => {
             ui.horizontal(|ui| {
