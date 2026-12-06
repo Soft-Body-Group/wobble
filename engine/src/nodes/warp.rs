@@ -82,6 +82,12 @@ impl WarpPair {
         let pts = if dst { &self.dst[..self.len()] } else { &self.src[..self.len()] };
         sample_curve(pts, self.closed)
     }
+
+    /// One side (`dst` or not) at curve parameter `t` ([`eval_curve`]).
+    pub fn at(&self, dst: bool, t: f32) -> [f32; 2] {
+        let pts = if dst { &self.dst[..self.len()] } else { &self.src[..self.len()] };
+        eval_curve(pts, self.closed, t)
+    }
 }
 
 /// `WARP_SAMPLES` points along a Catmull-Rom curve through `pts`.
@@ -90,11 +96,34 @@ pub fn sample_curve(pts: &[[f32; 2]], closed: bool) -> Vec<[f32; 2]> {
     if n == 0 {
         return Vec::new();
     }
+    let segs = curve_segments(n, closed) as f32;
+    (0..WARP_SAMPLES).map(|k| eval_curve(pts, closed, k as f32 / (WARP_SAMPLES - 1) as f32 * segs)).collect()
+}
+
+/// How many segments a curve of `n` points has: `t` in [`eval_curve`]
+/// runs from 0 to this. A closed curve needs three points to close.
+pub fn curve_segments(n: usize, closed: bool) -> usize {
+    if closed && n >= 3 {
+        n
+    } else {
+        n.saturating_sub(1)
+    }
+}
+
+/// The Catmull-Rom curve through `pts` at parameter `t`: point `i` is at
+/// `t = i`, so the same `t` on a pair's two sides is one correspondence
+/// (what the GPU samples, and where a point inserted on one side finds its
+/// partner on the other). The ends extend by reflection; closed wraps.
+pub fn eval_curve(pts: &[[f32; 2]], closed: bool, t: f32) -> [f32; 2] {
+    let n = pts.len();
+    if n == 0 {
+        return [0.0; 2];
+    }
     if n == 1 {
-        return vec![pts[0]; WARP_SAMPLES];
+        return pts[0];
     }
     let closed = closed && n >= 3;
-    let segs = if closed { n } else { n - 1 };
+    let segs = curve_segments(n, closed);
     let at = |i: isize| -> [f32; 2] {
         if closed {
             pts[i.rem_euclid(n as isize) as usize]
@@ -109,24 +138,20 @@ pub fn sample_curve(pts: &[[f32; 2]], closed: bool) -> Vec<[f32; 2]> {
             pts[i as usize]
         }
     };
-    (0..WARP_SAMPLES)
-        .map(|k| {
-            let t = k as f32 / (WARP_SAMPLES - 1) as f32 * segs as f32;
-            let i = (t.floor() as usize).min(segs - 1);
-            let f = t - i as f32;
-            let i = i as isize;
-            let (p0, p1, p2, p3) = (at(i - 1), at(i), at(i + 1), at(i + 2));
-            let (f2, f3) = (f * f, f * f * f);
-            let w = [
-                0.5 * (-f3 + 2.0 * f2 - f),
-                0.5 * (3.0 * f3 - 5.0 * f2 + 2.0),
-                0.5 * (-3.0 * f3 + 4.0 * f2 + f),
-                0.5 * (f3 - f2),
-            ];
-            let c = |l: usize| w[0] * p0[l] + w[1] * p1[l] + w[2] * p2[l] + w[3] * p3[l];
-            [c(0), c(1)]
-        })
-        .collect()
+    let t = if t.is_finite() { t.clamp(0.0, segs as f32) } else { 0.0 };
+    let i = (t.floor() as usize).min(segs - 1);
+    let f = t - i as f32;
+    let i = i as isize;
+    let (p0, p1, p2, p3) = (at(i - 1), at(i), at(i + 1), at(i + 2));
+    let (f2, f3) = (f * f, f * f * f);
+    let w = [
+        0.5 * (-f3 + 2.0 * f2 - f),
+        0.5 * (3.0 * f3 - 5.0 * f2 + 2.0),
+        0.5 * (-3.0 * f3 + 4.0 * f2 + f),
+        0.5 * (f3 - f2),
+    ];
+    let c = |l: usize| w[0] * p0[l] + w[1] * p1[l] + w[2] * p2[l] + w[3] * p3[l];
+    [c(0), c(1)]
 }
 
 impl WarpParams {
@@ -345,6 +370,21 @@ mod tests {
         let c = sample_curve(&pts, true);
         let (a, b) = (c[0], c[WARP_SAMPLES - 1]);
         assert!((a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6, "a closed curve ends where it starts");
+    }
+
+    #[test]
+    fn the_parameter_names_the_points() {
+        let pts = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        for closed in [false, true] {
+            for (i, q) in pts.iter().enumerate() {
+                let e = eval_curve(&pts, closed, i as f32);
+                assert!((e[0] - q[0]).abs() < 1e-6 && (e[1] - q[1]).abs() < 1e-6, "t = {i} is point {i}");
+            }
+        }
+        // Closed: the last segment runs back to the first point.
+        assert_eq!(curve_segments(4, true), 4);
+        let e = eval_curve(&pts, true, 4.0);
+        assert!(e[0].abs() < 1e-6 && e[1].abs() < 1e-6);
     }
 
     #[test]

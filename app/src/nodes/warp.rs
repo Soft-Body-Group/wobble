@@ -127,6 +127,29 @@ pub fn remove_point(p: &mut WarpParams, anim: &mut BTreeMap<Channel, AnimCurve>,
     });
 }
 
+/// Insert a point (src, dst) into pair `pair` at index `i`, sliding the
+/// later points' curves up one so each keeps its own animation.
+pub fn insert_point(
+    p: &mut WarpParams,
+    anim: &mut BTreeMap<Channel, AnimCurve>,
+    pair: usize,
+    i: usize,
+    src: [f32; 2],
+    dst: [f32; 2],
+) {
+    let Some(pr) = p.pairs.get_mut(pair) else { return };
+    let n = pr.len();
+    if i > n {
+        return;
+    }
+    pr.src.truncate(n);
+    pr.dst.truncate(n);
+    pr.src.insert(i, src);
+    pr.dst.insert(i, dst);
+    let (pair, i) = (pair as u16, i as u16);
+    remap(anim, |q, k| if q == pair && k >= i { Some((q, k + 1)) } else { Some((q, k)) });
+}
+
 /// Remove a whole pair, sliding the later pairs' curves down one.
 pub fn remove_pair(p: &mut WarpParams, anim: &mut BTreeMap<Channel, AnimCurve>, pair: usize) {
     if pair >= p.pairs.len() {
@@ -318,7 +341,65 @@ pub struct Viewer<'a> {
 pub struct Edits {
     /// Append a point (src, dst) to pair `.0`, creating it if it is new.
     pub add: Option<(usize, [f32; 2], [f32; 2])>,
+    /// Insert a point (src, dst) into pair `.0` at index `.1`: an S-click
+    /// on a curve, between the points either side.
+    pub insert: Option<(usize, usize, [f32; 2], [f32; 2])>,
     pub remove: Option<(usize, usize)>,
+}
+
+/// Screen pixels from a curve within which an S-click inserts a point
+/// into it rather than adding one at the end.
+const INSERT_REACH: f32 = 8.0;
+
+/// The nearest point of any curve's shown side(s) to `at` (screen),
+/// within [`INSERT_REACH`]: (pair, curve parameter, distance). The curve
+/// is walked finely enough that the parameter is good to a pixel or two.
+fn curve_hit(
+    w: &WarpParams,
+    sides: &[bool],
+    scr: &dyn Fn([f32; 2]) -> Pos2,
+    at: Pos2,
+) -> Option<(usize, f32, f32)> {
+    const PER_SEG: usize = 24;
+    let mut best: Option<(usize, f32, f32)> = None;
+    for (k, pair) in w.pairs.iter().enumerate() {
+        let segs = engine::nodes::warp::curve_segments(pair.len(), pair.closed);
+        if segs == 0 {
+            continue;
+        }
+        for &dst in sides {
+            let steps = segs * PER_SEG;
+            let ts: Vec<f32> = (0..=steps).map(|j| j as f32 / PER_SEG as f32).collect();
+            let q: Vec<Pos2> = ts.iter().map(|&t| scr(pair.at(dst, t))).collect();
+            for j in 0..steps {
+                let (a, b) = (q[j], q[j + 1]);
+                let ab = b - a;
+                let u = ((at - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
+                let d = (a + ab * u).distance(at);
+                if d <= INSERT_REACH && best.is_none_or(|(_, _, bd)| d < bd) {
+                    best = Some((k, ts[j] + (ts[j + 1] - ts[j]) * u, d));
+                }
+            }
+        }
+    }
+    best
+}
+
+/// Where the warp sends a source point (pixels): the inverse of
+/// `sample_at`, by fixed-point iteration from the point itself. `None`
+/// when it does not settle (a fold), and the caller keeps the point put.
+fn forward(full: &WarpParams, s: [f32; 2], fmt: [f32; 2], falloff: f32) -> Option<[f32; 2]> {
+    let mut d = s;
+    for _ in 0..32 {
+        let back = full.sample_at(d, fmt, falloff);
+        let r = [s[0] - back[0], s[1] - back[1]];
+        if r[0].abs() + r[1].abs() < 0.05 {
+            return Some(d);
+        }
+        d = [d[0] + r[0], d[1] + r[1]];
+    }
+    let back = full.sample_at(d, fmt, falloff);
+    ((s[0] - back[0]).abs() + (s[1] - back[1]).abs() < 1.0).then_some(d)
 }
 
 /// Both sides of every curve on the picture (the edited side strong), a
@@ -371,7 +452,7 @@ pub fn gizmo(
         id: ui.id().with(("warp", node)),
     };
     let out = pointpick::run(ui, ink, &mut st.pp, &pts, &frame, hud_keys);
-    hud_keys.push(hudkeys::key("S", "click the picture: add a point", egui::Key::S));
+    hud_keys.push(hudkeys::key("S", "click a curve: insert a point · elsewhere: add one", egui::Key::S));
     hud_keys.push(hudkeys::key("D", "click a point: remove it", egui::Key::D));
     if let Some((f, _)) = out.clicked {
         let (pr, i) = ix[f];
@@ -398,20 +479,56 @@ pub fn gizmo(
             }
         }
     }
-    // S-click on the picture, off every handle: a new point on the current
-    // curve. Its other side goes where the warp already puts it, so adding
-    // a point moves nothing.
-    let clicked = ui.input(|i| i.pointer.primary_clicked() && i.key_down(egui::Key::S));
+    // S held over a shown curve (the edited side; either in "both"): the
+    // point an S-click would insert, ringed where it would land.
+    let s_down = ui.input(|i| i.key_down(egui::Key::S));
+    let sides: &[bool] = match st.edit {
+        Edit::Dst => &[true],
+        Edit::Src => &[false],
+        Edit::Both => &[true, false],
+    };
+    let hover = ctx.pointer_latest_pos().filter(|p| v.rect.contains(*p));
+    let hit = if s_down && !out.hot && !st.pp.grabbing() { hover.and_then(|p| curve_hit(w, sides, &scr, p)) } else { None };
+    if let Some((k, t, _)) = hit {
+        let pair = &w.pairs[k];
+        let side_dst = if sides.len() == 1 {
+            sides[0]
+        } else {
+            // "both": the side the pointer is nearer.
+            let p = hover.unwrap_or_default();
+            scr(pair.at(true, t)).distance(p) <= scr(pair.at(false, t)).distance(p)
+        };
+        ink.circle_stroke(scr(pair.at(side_dst, t)), 5.0, 1.5, 0.9, false);
+    }
+    // S-click on the picture, off every handle. On a curve: a point
+    // inserted there, on BOTH sides at the same curve parameter, so the
+    // hidden side's partner lands where that side's curve already runs and
+    // nothing moves. Elsewhere: a new point at the end of the current curve,
+    // its other side where the warp already maps it (forward or back,
+    // whichever side is being edited), so adding a point moves nothing.
+    let clicked = ui.input(|i| i.pointer.primary_clicked()) && s_down;
     if clicked && !out.hot && !st.pp.grabbing() {
-        if let Some(p) = ctx.pointer_latest_pos().filter(|p| v.rect.contains(*p)) {
+        if let Some((k, t, _)) = hit {
+            let pair = &w.pairs[k];
+            let i = (t.floor() as usize + 1).min(pair.len());
+            let (src, dst) = (pair.at(false, t), pair.at(true, t));
+            edits.insert = Some((k, i, src, dst));
+            st.pair = k;
+            // Pick the new point (the flat index after the insert).
+            let flat = w.pairs[..k].iter().map(|p| p.len()).sum::<usize>() + i;
+            st.pp.set(ix.len() + 1, &[flat]);
+        } else if let Some(p) = hover {
             let o = (v.from_screen)(p);
             let here = [o.x / sw.max(1.0), o.y / sh.max(1.0)];
             let full = WarpParams { amount: 1.0, ..w.clone() };
+            let norm = |q: [f32; 2]| [q[0] / sw.max(1.0), q[1] / sh.max(1.0)];
             let (src, dst) = if edit_src {
-                (here, here)
+                // A source: its destination is where the warp sends it.
+                let d = forward(&full, [o.x, o.y], [sw, sh], v.falloff).map(norm).unwrap_or(here);
+                (here, d)
             } else {
                 let s = full.sample_at([o.x, o.y], [sw, sh], v.falloff);
-                ([s[0] / sw.max(1.0), s[1] / sh.max(1.0)], here)
+                (norm(s), here)
             };
             let pair = st.pair.min(w.pairs.len());
             edits.add = Some((pair, src, dst));
@@ -426,6 +543,9 @@ pub fn gizmo(
 pub fn apply_edits(p: &mut WarpParams, anim: &mut BTreeMap<Channel, AnimCurve>, e: Edits) {
     if let Some((pr, i)) = e.remove {
         remove_point(p, anim, pr, i);
+    }
+    if let Some((pr, i, s, d)) = e.insert {
+        insert_point(p, anim, pr, i, s, d);
     }
     if let Some((pr, s, d)) = e.add {
         if pr >= p.pairs.len() && p.pairs.len() < WARP_PAIRS {
@@ -501,6 +621,25 @@ mod tests {
         remove_pair(&mut p, &mut anim, 0);
         assert_eq!(p.pairs.len(), 1);
         assert!(anim.contains_key(&Channel::WarpPt(0, 0, 0)) && anim.len() == 1, "{anim:?}");
+    }
+
+    #[test]
+    fn inserting_slides_the_later_curves_up() {
+        let mut p = two_pairs();
+        let mut anim = BTreeMap::new();
+        let mut c = AnimCurve::default();
+        c.set_key(0, 0.9);
+        anim.insert(Channel::WarpPt(0, 2, 2), c.clone());
+        anim.insert(Channel::WarpPt(0, 0, 2), c.clone());
+        anim.insert(Channel::WarpPt(1, 2, 2), c);
+        // Halfway along the first segment, on both sides at once.
+        let (s, d) = (p.pairs[0].at(false, 0.5), p.pairs[0].at(true, 0.5));
+        insert_point(&mut p, &mut anim, 0, 1, s, d);
+        assert_eq!(p.pairs[0].len(), 4);
+        assert_eq!((p.pairs[0].src[1], p.pairs[0].dst[1]), (s, d));
+        assert!(anim.contains_key(&Channel::WarpPt(0, 3, 2)) && !anim.contains_key(&Channel::WarpPt(0, 2, 2)), "pt2's curve slid to pt3");
+        assert!(anim.contains_key(&Channel::WarpPt(0, 0, 2)), "an earlier point keeps its curve");
+        assert!(anim.contains_key(&Channel::WarpPt(1, 2, 2)), "another curve's points are untouched");
     }
 
     /// The panel fits its tiles, both ways, with curves and a point picked.

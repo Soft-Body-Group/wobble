@@ -7,8 +7,10 @@ impl Gfx {
     /// draw a curve whose two sides start together (no warp), a drag on its
     /// middle destination point moves that point under the pointer and
     /// leaves its source, a drag inside the box round all three moves every
-    /// destination by the travel, and a D-click removes a point (the curve
-    /// keeps the other two). Wall-clock deadline.
+    /// destination by the travel, a D-click removes a point (the curve
+    /// keeps the other two), and an S-click on the destination curve
+    /// inserts a point between them whose source lands at the same place
+    /// along the source curve. Wall-clock deadline.
     pub(crate) fn drive_test_warp(&mut self, raw: &mut egui::RawInput) {
         let Some((stage, id, press, deadline)) = self.test.warp else { return };
         let fail = |m: String| -> ! {
@@ -135,10 +137,34 @@ impl Gfx {
                 if w.pairs[0].len() != 2 || !near(w.pairs[0].src[0], [0.5, 0.5]) {
                     fail(format!("a D-click left {:?}", w.pairs[0]));
                 }
+                // Halfway along the destination curve between the two.
+                st.2 = at(self, w.pairs[0].at(true, 0.5));
+            }
+            // S-click on the destination curve inserts a point there; its
+            // source lands halfway along the source curve.
+            38 => key(raw, egui::Key::S, true),
+            39 => click(raw, press, true),
+            40 => click(raw, press, false),
+            41 => key(raw, egui::Key::S, false),
+            42 => {}
+            43 => {
+                let w = wp(self);
+                let near3 = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 3e-3 && (a[1] - b[1]).abs() < 3e-3;
+                let dst_mid = [(w.pairs[0].dst[0][0] + w.pairs[0].dst[2][0]) * 0.5, (w.pairs[0].dst[0][1] + w.pairs[0].dst[2][1]) * 0.5];
+                if w.pairs.len() != 1 || w.pairs[0].len() != 3 {
+                    fail(format!("an S-click on the curve made {:?}", w.pairs));
+                }
+                if !near3(w.pairs[0].src[1], [0.6, 0.5]) || !near3(w.pairs[0].dst[1], dst_mid) {
+                    fail(format!(
+                        "the inserted point is src {:?} dst {:?}, wanted src (0.6, 0.5) dst {dst_mid:?}",
+                        w.pairs[0].src[1], w.pairs[0].dst[1]
+                    ));
+                }
                 println!(
                     "WARP TEST PASS: three S-clicks drew a curve with its sides together; a destination drag moved \
                      that point under the pointer and left its source; a drag in the box moved every destination \
-                     by the travel; a D-click removed a point"
+                     by the travel; a D-click removed a point; an S-click on the curve inserted one with its source partner \
+                     halfway along the source curve"
                 );
                 std::process::exit(0);
             }

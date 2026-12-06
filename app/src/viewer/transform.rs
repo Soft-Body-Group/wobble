@@ -839,7 +839,12 @@ impl Gfx {
                         banding,
                         falloff: (wp.falloff * k).max(1.0),
                     };
+                    // The curves wear a spline's ink (the node's pick, else
+                    // roto lime) and, like a spline's, stand brighter than
+                    // the picture on an HDR screen.
+                    ink.set_tint_bright(Some(self.roto_ink(node)));
                     let (moved, edits) = nodes::warp::gizmo(ui, ink, node, &mut wp, &viewer, hud_key_list);
+                    ink.set_tint(self.hud_ink(node));
                     if let Some(n) = self.egraph.node_mut(node) {
                         let editor::ENode { kind, anim, .. } = n;
                         if moved {
