@@ -987,6 +987,17 @@ the wires inside:
   (premultiplied over, at an opacity), drawn in slot order — not sorted
   by depth. Every Render draws into the same layer.
 
+**Image inputs.** A Particles node has four image inputs. Inside, an
+**Image Field** force makes particles ride one — its red and green as a
+velocity in pixels a frame (wire a Flow node's vectors straight in), or
+its red as a potential whose contours they flow round — an emitter set
+to **from image** is born where a picture is bright, and a Render can
+take its **colour from** an input. Inputs are read at the frame on
+screen. Reading one makes the node slow (red): put a Bake before the
+input. An input that passes through a filter (a Blur, a Glow) reads
+black until it is baked. Editing anything upstream re-simulates; playing
+does not.
+
 **Units.** Every particle number is in pixels of the node's format and in
 frames: positions and sizes in px, speed in px a frame, forces in px a
 frame a frame, life and ages in frames.

@@ -12,7 +12,7 @@ use engine::color::Colorspace;
 use engine::compositor::Compositor;
 use engine::graph::{Graph, NodeKind, PNode, ParticlesParams};
 use engine::nodes::particles::{
-    EmitParams, EmitShape, Force, ForceKind, Gravity, Kill, KillShape, ParticleGraph, RenderBlend, RenderMode, RenderParams, PRESETS,
+    EmitParams, EmitShape, FieldForce, Force, ForceKind, Gravity, Kill, KillShape, ParticleGraph, RenderBlend, RenderMode, RenderParams, PRESETS,
 };
 use engine::timing::GpuTimer;
 use half::f16;
@@ -600,6 +600,125 @@ fn an_animated_slider_drives_a_force_per_frame() {
     assert!(s60 != played, "pulled after frame 30");
     let mut cold = Compositor::new(ctx.device.clone(), ctx.queue.clone(), 1);
     assert!(frame(&ctx, &mut cold, &at(moving, 60.0), W, H) == played, "a jump lands on the played frame");
+}
+
+/// A Particles node with a Blank of `color` on image input `k` (through a
+/// Blur when `staged`).
+fn with_input(p: ParticlesParams, k: usize, color: [f32; 4], staged: bool) -> Graph {
+    let mut g = alone(p, W, H);
+    g.nodes.insert(2, NodeKind::Blank(engine::graph::BlankParams { size: (W, H), color, ..Default::default() }));
+    g.formats.insert(2, (W, H));
+    if staged {
+        g.nodes.insert(3, NodeKind::Blur(engine::nodes::blur::BlurParams { size: 4.0, ..Default::default() }));
+        g.formats.insert(3, (W, H));
+        g.edges.insert((3, 0), 2);
+        g.edges.insert((1, k), 3);
+    } else {
+        g.edges.insert((1, k), 2);
+    }
+    g
+}
+
+/// An Image Field reads its input as a velocity: a still disc of
+/// particles drifts right on (r, g) = (2, 0). Read as a potential, a
+/// flat picture has no curl, so nothing moves.
+#[test]
+fn an_image_field_moves_particles_by_its_input() {
+    let Some(ctx) = ctx() else { return };
+    let c = [W as f32 * 0.3, H as f32 * 0.5];
+    let parts = |mode: Option<engine::nodes::particles::FieldMode>| {
+        let mut nodes = vec![PNode::Emit(EmitParams {
+            shape: EmitShape::Disc,
+            center: c,
+            size: [10.0, 10.0],
+            rate: 100.0,
+            life: 200.0,
+            life_var: 0.0,
+            speed: 0.0,
+            speed_var: 0.0,
+            ..Default::default()
+        })];
+        if let Some(mode) = mode {
+            nodes.push(PNode::Force(Force::Field(FieldForce { input: 1, mode, ..Default::default() })));
+        }
+        nodes.push(PNode::Render(RenderParams::default()));
+        chained(nodes)
+    };
+    let centroid = |px: &[[f32; 4]]| {
+        let (mut sx, mut s) = (0.0, 0.0);
+        for (i, q) in px.iter().enumerate() {
+            let l = q[0] + q[1] + q[2];
+            sx += (i as u32 % W) as f32 * l;
+            s += l;
+        }
+        (sx / s.max(1e-9), s)
+    };
+    let mut comp = Compositor::new(ctx.device.clone(), ctx.queue.clone(), 1);
+    let still = frame(&ctx, &mut comp, &at(with_input(parts(None), 1, [2.0, 0.0, 0.0, 1.0], false), 20.0), W, H);
+    let mut comp = Compositor::new(ctx.device.clone(), ctx.queue.clone(), 1);
+    let pushed = frame(
+        &ctx,
+        &mut comp,
+        &at(with_input(parts(Some(engine::nodes::particles::FieldMode::Velocity)), 1, [2.0, 0.0, 0.0, 1.0], false), 20.0),
+        W,
+        H,
+    );
+    let mut comp = Compositor::new(ctx.device.clone(), ctx.queue.clone(), 1);
+    let flat = frame(
+        &ctx,
+        &mut comp,
+        &at(with_input(parts(Some(engine::nodes::particles::FieldMode::Potential)), 1, [2.0, 0.0, 0.0, 1.0], false), 20.0),
+        W,
+        H,
+    );
+    let (x0, l0) = centroid(&still);
+    let (x1, _) = centroid(&pushed);
+    assert!(l0 > 1.0);
+    assert!(x1 > x0 + 10.0, "drifted right: {x0} -> {x1}");
+    assert!((centroid(&flat).0 - x0).abs() < 1.0, "a flat potential has no curl");
+}
+
+/// An emitter from an image is born where the picture is bright: none on
+/// black, everywhere on white, and none through a filter stage (an input
+/// must be a fused subtree; the stage reads black).
+#[test]
+fn an_emitter_from_an_image_is_born_where_it_is_bright() {
+    let Some(ctx) = ctx() else { return };
+    let parts = || {
+        chained(vec![
+            PNode::Emit(EmitParams { shape: EmitShape::FromImage, input: 0, rate: 300.0, life: 50.0, speed: 0.0, ..Default::default() }),
+            PNode::Render(RenderParams::default()),
+        ])
+    };
+    let light = |color: [f32; 4], staged: bool| {
+        let mut comp = Compositor::new(ctx.device.clone(), ctx.queue.clone(), 1);
+        let px = frame(&ctx, &mut comp, &at(with_input(parts(), 0, color, staged), 10.0), W, H);
+        total(&px)
+    };
+    assert_eq!(light([0.0, 0.0, 0.0, 1.0], false), 0.0, "nothing bright, no births");
+    assert!(light([1.0, 1.0, 1.0, 1.0], false) > 1.0, "white: born everywhere");
+    assert_eq!(light([1.0, 1.0, 1.0, 1.0], true), 0.0, "a stage upstream reads black");
+}
+
+/// A Render's colour from an input multiplies by the picture there, and
+/// editing that input (its authored key) only redraws.
+#[test]
+fn a_render_takes_its_colour_from_an_input() {
+    let Some(ctx) = ctx() else { return };
+    let mut p = fountain(W, H);
+    for n in p.graph.nodes.values_mut() {
+        if let PNode::Render(r) = n {
+            r.color_from = Some(2);
+        }
+    }
+    let mut comp = Compositor::new(ctx.device.clone(), ctx.queue.clone(), 1);
+    let px = frame(&ctx, &mut comp, &at(with_input(p.clone(), 2, [0.0, 1.0, 0.0, 1.0], false), 20.0), W, H);
+    assert!(total(&px) > 0.0);
+    assert!(px.iter().all(|q| q[0] == 0.0 && q[2] == 0.0), "only green survives");
+    let mut p2 = p.clone();
+    p2.input_key = 7;
+    frame(&ctx, &mut comp, &at(with_input(p2, 2, [0.0, 1.0, 0.0, 1.0], false), 20.0), W, H);
+    assert_eq!(comp.particle_layer_state(1).unwrap().1, 0, "a colour input's key redraws, never re-simulates");
 }
 
 /// Every preset at frame 90 of a 1920x1080 canvas, for a look.

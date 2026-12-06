@@ -1233,6 +1233,36 @@ README has the user story. What must stay true:
   evaluates the channel per frame): a redraw, never a re-sim. Patch-bay
   drive is not sampled: a sim parameter on a patched Slider re-simulates
   as the value moves.
+- **Image inputs (4) are FUSED subtrees rendered before the sim.**
+  `ParticlesParams::inputs_read()` says which inputs the graph reads (an
+  Image Field / an emitter "from image" for the sim, a Render's
+  `color_from` for the look); only those are planned
+  (`GeneratedPlan::particle_inputs`, one full-canvas subtree shader each)
+  and only reading one makes the node Slow (`cost::speed_of`). A subtree
+  that samples a filter stage, a loop or another particle layer
+  (`codegen::particle_input_blocked`) is left out and reads black — the
+  stages run AFTER the particles, and interleaving them was ruled out
+  (design call, 2026-12-06); the panel says "put a Bake before this
+  input" (`stamp_inputs` walks the authored upstream for a non-Fast node,
+  stopping at a GraphBake). The compositor renders the planned inputs
+  into the layer's canvas-sized textures (`ParticleRaster::ensure_inputs`
+  / `input_target`) right before a dirty layer simulates; the sim and the
+  draw sample them with `img(k, canvas px)`, `inu.x` = canvas px a format
+  px (the proxy) so the sim stays in format px.
+- **An input is read at the frame ON SCREEN; its AUTHORED upstream is
+  hashed.** The app stamps `input_key` (params + curves of every node
+  upstream of a read input, never values at a frame) where the engine
+  graph is built; it joins `sim_hash` only when the SIM reads an input
+  (a colour-only input moves the render uniform, lanes 68-69, so it
+  redraws). Editing upstream re-simulates; playing never does — so with
+  an ANIMATED input a played frame and a jumped one can differ. That is
+  the slow/red case, and the answer is a Bake before the input.
+- Image Field velocity is canvas px a frame, x right, y DOWN (a Flow
+  node's `rg`, divided by the proxy into format px); potential mode's
+  flow is the curl of r per 100 px. An emitter from an image tries 8
+  hash-chosen points in the format and keeps one with probability =
+  luminance; none kept = no birth (`born`), still a pure function of the
+  frame and the picture.
 - The owner's own numbers are `particles.<name>`.
 - `PARTICLES_DUMP=<dir> cargo test --release -p engine --test particles
   look -- --ignored` renders every preset at frame 90.

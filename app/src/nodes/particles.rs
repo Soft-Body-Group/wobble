@@ -17,7 +17,7 @@ use egui::{Color32, Painter, Pos2, Stroke};
 use engine::color::{primaries_matrix, Colorspace, Primaries};
 use engine::graph::{NodeKind, PNode, ParticlesParams};
 use engine::nodes::particles::{
-    EmitParams, EmitShape, Force, ForceKind, KillShape, ParticleGraph, RenderBlend, RenderMode, RenderParams, AUTHORED_CENTRE, MAX_RAMP, PREFIX, PRESETS,
+    EmitParams, EmitShape, Force, ForceKind, KillShape, ParticleGraph, RenderBlend, RenderMode, RenderParams, AUTHORED_CENTRE, FieldMode, MAX_RAMP, PARTICLE_INPUTS, PREFIX, PRESETS,
 };
 
 pub const TILES: usize = 2;
@@ -114,6 +114,75 @@ pub fn from_editor(g: &EditorGraph) -> ParticleGraph {
     f
 }
 
+/// Per Particles node: which of its read image inputs reach a filter stage
+/// upstream (and so read black), as last stamped by `stamp_inputs`.
+static BLOCKED: std::sync::Mutex<Vec<(u64, [bool; PARTICLE_INPUTS])>> = std::sync::Mutex::new(Vec::new());
+
+/// Stamp `p.input_key` (a hash of the AUTHORED nodes upstream of the
+/// inputs its graph reads — params and curves, never values at a frame)
+/// and note which of those inputs pass through a filter stage. Called
+/// where the engine graph is built. Editing upstream re-simulates;
+/// playing never does (the sim reads the inputs' frame on screen).
+pub fn stamp_inputs(g: &EditorGraph, id: u64, p: &mut ParticlesParams) {
+    use std::hash::{Hash, Hasher};
+    let (sim, look) = p.inputs_read();
+    let mut blocked = [false; PARTICLE_INPUTS];
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for k in 0..PARTICLE_INPUTS {
+        if !(sim[k] || look[k]) {
+            continue;
+        }
+        let Some(&(_, _, src)) = g.edges.iter().find(|(d, port, _)| *d == id && *port == k) else { continue };
+        k.hash(&mut h);
+        let mut stack = vec![src];
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(n) = stack.pop() {
+            if !seen.insert(n) || seen.len() > 4096 {
+                continue;
+            }
+            let Some(node) = g.nodes.get(&n) else { continue };
+            n.hash(&mut h);
+            serde_json::to_string(node).unwrap_or_default().hash(&mut h);
+            // A Bake is where the upstream stops mattering (its frames
+            // are files); anything else that takes a pass of its own
+            // cannot be rendered before the sim.
+            if matches!(node.kind, NodeKind::GraphBake { .. }) {
+                continue;
+            }
+            if engine::cost::speed_of(&node.kind) != engine::cost::Speed::Fast {
+                blocked[k] = true;
+            }
+            for (d, port, s) in &g.edges {
+                if *d == n {
+                    port.hash(&mut h);
+                    stack.push(*s);
+                }
+            }
+        }
+    }
+    p.input_key = if sim.iter().chain(&look).any(|b| *b) { h.finish() } else { 0 };
+    if let Ok(mut b) = BLOCKED.lock() {
+        b.retain(|(n, _)| *n != id);
+        if blocked.iter().any(|x| *x) {
+            b.push((id, blocked));
+        }
+    }
+}
+
+fn blocked_inputs(id: u64) -> [bool; PARTICLE_INPUTS] {
+    BLOCKED.lock().ok().and_then(|b| b.iter().find(|(n, _)| *n == id).map(|(_, x)| *x)).unwrap_or_default()
+}
+
+/// A row picking one of the four image inputs.
+fn input_row(ui: &mut egui::Ui, label: &str, k: &mut u32) {
+    ui.horizontal(|ui| {
+        ui.add_sized([widgets::LABEL_W, 16.0], egui::Label::new(egui::RichText::new(label).small()));
+        for i in 0..PARTICLE_INPUTS as u32 {
+            ui.selectable_value(k, i, egui::RichText::new(format!("{}", i + 1)).small());
+        }
+    });
+}
+
 /// The owner's full-resolution format: its own size, or the canvas when
 /// it inherits.
 pub fn format_of(p: &ParticlesParams) -> (u32, u32) {
@@ -180,6 +249,24 @@ pub fn panel(ui: &mut egui::Ui, rcx: &mut RowCtx, p: &mut ParticlesParams) -> Op
         take(widgets::slider(ui, rcx, &name, &mut v, -hi, hi, &[chan(&name)]));
         if v != before {
             p.set(&name, v);
+        }
+    }
+    let (sim, look) = p.inputs_read();
+    if sim.iter().chain(&look).any(|b| *b) {
+        let used: Vec<String> =
+            (0..PARTICLE_INPUTS).filter(|k| sim[*k] || look[*k]).map(|k| format!("{}", k + 1)).collect();
+        ui.colored_label(crate::theme::cost_slow(), format!("reads image input {}: slow — bake it", used.join(", ")));
+        ui.weak("each input is rendered in a pass of its own every frame it simulates;");
+        ui.weak("the sim reads it at the frame on screen, so an animated input plays");
+        ui.weak("differently from a jump: put a Bake before the input (or below this node)");
+        let blocked = blocked_inputs(node);
+        for k in 0..PARTICLE_INPUTS {
+            if blocked[k] {
+                ui.colored_label(
+                    crate::theme::cost_slow(),
+                    format!("input {} passes through a filter: it reads black — put a Bake before this input", k + 1),
+                );
+            }
         }
     }
     let c = p.compile(1.0);
@@ -315,6 +402,21 @@ pub fn node_panel(ui: &mut egui::Ui, rcx: &mut RowCtx, node: u64, n: &mut PNode,
                     ui.weak("over a sphere seen from the front — give the Render the same disc and");
                     ui.weak("tick its \"hide what is behind the disc\"");
                 }
+                Force::Field(f) => {
+                    input_row(ui, "input", &mut f.input);
+                    ui.horizontal(|ui| {
+                        ui.add_sized([widgets::LABEL_W, 16.0], egui::Label::new(egui::RichText::new("read as").small()));
+                        for m in FieldMode::ALL {
+                            ui.selectable_value(&mut f.mode, m, egui::RichText::new(m.name()).small());
+                        }
+                    });
+                    row!("strength", f.strength, -10.0, 10.0);
+                    row!("follow", f.follow, 0.0, 1.0);
+                    ui.weak("particles ride an image input: velocity reads (r, g) as pixels a frame");
+                    ui.weak("(x right, y down — wire a Flow node's vectors straight in); potential");
+                    ui.weak("reads r and flows round its contours (its curl, per 100 px), so it");
+                    ui.weak("neither gathers nor spreads · follow 1 carries, 0 pushes");
+                }
                 Force::Attractor(f) => {
                     row!("strength", f.strength, -2.0, 2.0);
                     xy!("centre", f.center);
@@ -424,11 +526,16 @@ fn emit_panel(ui: &mut egui::Ui, rcx: &mut RowCtx, node: u64, e: &mut EmitParams
         };
     }
     shape_row(ui, node, &mut e.shape);
-    {
+    if e.shape != EmitShape::FromImage {
         let [x, y] = &mut e.center;
         let _ = widgets::drags(ui, rcx, "centre", &mut [x, y], 1.0, (-4096.0, 8192.0), &[]);
     }
     match e.shape {
+        EmitShape::FromImage => {
+            input_row(ui, "input", &mut e.input);
+            ui.weak("born anywhere in the format, as often as that image input is bright");
+            ui.weak("there (its luminance): black never, white always");
+        }
         EmitShape::Point => {}
         EmitShape::Line => {
             row!("length px", e.size[0], 0.0, 4000.0);
@@ -541,6 +648,14 @@ fn render_panel(ui: &mut egui::Ui, rcx: &mut RowCtx, r: &mut RenderParams, worki
     row!("fade in", r.fade_in, 0.0, 1.0);
     row!("fade out", r.fade_out, 0.0, 1.0);
     row!("vary", r.vary, 0.0, 1.0);
+    ui.horizontal(|ui| {
+        ui.add_sized([widgets::LABEL_W, 16.0], egui::Label::new(egui::RichText::new("colour from").small()));
+        ui.selectable_value(&mut r.color_from, None, egui::RichText::new("off").small());
+        for i in 0..PARTICLE_INPUTS as u32 {
+            ui.selectable_value(&mut r.color_from, Some(i), egui::RichText::new(format!("input {}", i + 1)).small())
+                .on_hover_text("multiply each particle's colour by this image input where the particle is now");
+        }
+    });
     for (name, v) in [("size", &mut r.size_life), ("bright", &mut r.bright_life)] {
         for (k, at) in ["birth", "1/3", "2/3", "death"].iter().enumerate() {
             row!(&format!("{name} {at}"), v[k], 0.0, 4.0);
@@ -703,6 +818,44 @@ mod tests {
         // An unkeyed Slider is just its value.
         sample_sliders(&mut p, &Default::default(), Some(20.0));
         assert!(p.samples.is_empty() && p.compile(1.0).anim.is_empty());
+    }
+
+    /// The inputs' key follows the AUTHORED upstream (an edit moves it, a
+    /// frame does not) and is 0 when nothing reads an input; a filter
+    /// upstream marks that input blocked.
+    #[test]
+    fn the_input_key_follows_the_authored_upstream() {
+        use engine::nodes::particles::{EmitParams, EmitShape};
+        let mut inner = ParticleGraph { next_id: 1, ..Default::default() };
+        inner.nodes.insert(1, PNode::Emit(EmitParams { shape: EmitShape::FromImage, input: 0, ..Default::default() }));
+        let p = ParticlesParams { graph: inner, ..Default::default() };
+        let mut g = EditorGraph::default();
+        let parts = g.add(NodeKind::Particles(p.clone()), egui::pos2(0.0, 0.0));
+        let blank = g.add(NodeKind::Blank(Default::default()), egui::pos2(0.0, -100.0));
+        g.edges.push((parts, 0, blank));
+        let key = |g: &EditorGraph| {
+            let mut q = p.clone();
+            stamp_inputs(g, parts, &mut q);
+            q.input_key
+        };
+        let k0 = key(&g);
+        assert_ne!(k0, 0);
+        assert_eq!(key(&g), k0, "stable");
+        if let Some(NodeKind::Blank(b)) = g.node_mut(blank).map(|n| &mut n.kind) {
+            b.color = [1.0, 0.0, 0.0, 1.0];
+        }
+        assert_ne!(key(&g), k0, "an upstream edit moves it");
+        assert_eq!(blocked_inputs(parts), [false; PARTICLE_INPUTS]);
+        let blur = g.add(NodeKind::Blur(Default::default()), egui::pos2(0.0, -50.0));
+        g.edges.retain(|e| e.0 != parts);
+        g.edges.push((parts, 0, blur));
+        g.edges.push((blur, 0, blank));
+        key(&g);
+        assert!(blocked_inputs(parts)[0], "a filter upstream: reads black");
+        // Nothing reads an input: no key.
+        let mut q = ParticlesParams::default();
+        stamp_inputs(&g, parts, &mut q);
+        assert_eq!(q.input_key, 0);
     }
 
     #[test]

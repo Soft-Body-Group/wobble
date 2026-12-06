@@ -206,6 +206,19 @@ pub struct GeneratedPlan {
     /// what its `StageDef` builds its program from (an unwired optional
     /// port costs nothing).
     pub stage_wired: Vec<Vec<bool>>,
+    /// Each Particles node's image inputs that its graph reads, as
+    /// full-canvas subtree shaders the compositor renders into the node's
+    /// input textures before it simulates: (node, [(input, shader)]). FUSED
+    /// subtrees only — an input whose subtree samples a filter stage (or
+    /// another particle layer) is left out and reads black, and the panel
+    /// says to put a Bake before it (`particle_input_blocked`).
+    pub particle_inputs: Vec<(NodeId, Vec<(usize, GeneratedShader)>)>,
+}
+
+/// A Particles input's subtree can be rendered before the stages run only
+/// if it reads none of them (nor another node's particle layer).
+pub fn particle_input_blocked(sh: &GeneratedShader) -> bool {
+    sh.sources.iter().any(|s| matches!(s, SourceBinding::Blur(_) | SourceBinding::LoopPrev(_) | SourceBinding::Particles(_)))
 }
 
 /// A Grade zone's span in the uniform block: its five adjustment vec4s
@@ -715,7 +728,24 @@ pub fn generate(graph: &Graph) -> GeneratedPlan {
     // chain depends only on structural params, which this plan is keyed on.
     let stage_nodes = blurs.iter().map(|(s, ..)| graph.nodes[&s.0].clone()).collect();
     let stage_wired = blurs.iter().map(|(s, ..)| wired_of(graph, s.0)).collect();
-    GeneratedPlan { layout, blurs, main, paints, shaders, stage_nodes, stage_wired }
+    let particle_inputs = order
+        .iter()
+        .filter(|id| !graph.disabled.contains(id))
+        .filter_map(|id| {
+            let NodeKind::Particles(p) = graph.nodes.get(id)? else { return None };
+            let (sim, look) = p.inputs_read();
+            let ins: Vec<(usize, GeneratedShader)> = (0..crate::nodes::particles::PARTICLE_INPUTS)
+                .filter(|k| sim[*k] || look[*k])
+                .filter_map(|k| {
+                    let src = graph.input_of(*id, k)?;
+                    let sh = gen_shader(graph, &layout, Some(src), TIME_KEY_ROOT, None);
+                    (!particle_input_blocked(&sh)).then_some((k, sh))
+                })
+                .collect();
+            (!ins.is_empty()).then_some((*id, ins))
+        })
+        .collect();
+    GeneratedPlan { layout, blurs, main, paints, shaders, stage_nodes, stage_wired, particle_inputs }
 }
 
 /// Is this LoopOut a compilable loop? The paired LoopIn must exist and be

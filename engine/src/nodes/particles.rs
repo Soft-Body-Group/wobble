@@ -57,7 +57,7 @@ pub const MAX_SLOTS: u32 = 4_000_000;
 
 /// vec4 layout of the simulation table ([`Compiled::sim`]).
 pub const SIM_HEADER: usize = 2;
-pub const EMIT_VEC4S: usize = 6;
+pub const EMIT_VEC4S: usize = 7;
 pub const FORCE_VEC4S: usize = 4;
 pub const EMIT_BASE: usize = SIM_HEADER;
 pub const FORCE_BASE: usize = EMIT_BASE + EMIT_VEC4S * MAX_EMITTERS;
@@ -65,8 +65,11 @@ pub const CHARGE_BASE: usize = FORCE_BASE + FORCE_VEC4S * MAX_FORCES;
 /// A charge is two vec4s: `(x, y, z, q)` and `(link, -, -, -)`.
 pub const SIM_VEC4S: usize = CHARGE_BASE + 2 * MAX_CHARGES;
 /// vec4s in one Render's uniform: 6 of look, 8 colour-ramp stops, the
-/// size and brightness over life, and (mode, blend, opacity, -).
-pub const RENDER_VEC4S: usize = 17;
+/// size and brightness over life, (mode, blend, opacity, colour input + 1)
+/// and the inputs' key (never read by the shader: it moves the hash).
+pub const RENDER_VEC4S: usize = 18;
+/// Image inputs on the owner node, which inner nodes pick by index.
+pub const PARTICLE_INPUTS: usize = 4;
 /// Stops a Render's colour ramp may hold.
 pub const MAX_RAMP: usize = 8;
 
@@ -131,11 +134,15 @@ pub enum EmitShape {
     Disc,
     /// Anywhere inside a `size` box, turned by `angle`.
     Box,
+    /// Anywhere in the node's format, as often as the picture on image
+    /// input `input` is bright there (its luminance, 0..1): up to 8 tries a
+    /// birth, deterministic; a birth that finds nothing bright is skipped.
+    FromImage,
 }
 
 impl EmitShape {
-    pub const ALL: [EmitShape; 5] =
-        [EmitShape::Point, EmitShape::Line, EmitShape::Ring, EmitShape::Disc, EmitShape::Box];
+    pub const ALL: [EmitShape; 6] =
+        [EmitShape::Point, EmitShape::Line, EmitShape::Ring, EmitShape::Disc, EmitShape::Box, EmitShape::FromImage];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -144,6 +151,7 @@ impl EmitShape {
             EmitShape::Ring => "ring",
             EmitShape::Disc => "disc",
             EmitShape::Box => "box",
+            EmitShape::FromImage => "from image",
         }
     }
 
@@ -188,6 +196,8 @@ pub struct EmitParams {
     pub burst: f32,
     pub burst_at: f32,
     pub burst_every: f32,
+    /// `EmitShape::FromImage`: which image input (0..3).
+    pub input: u32,
     /// Parameters given a value socket, in socket order (after the
     /// stream inputs): a Slider wired there drives it. "" is a socket
     /// taken away, kept so the ones after it keep their wires.
@@ -217,6 +227,7 @@ impl Default for EmitParams {
             burst: 0.0,
             burst_at: 0.0,
             burst_every: 0.0,
+            input: 0,
             sockets: Vec::new(),
         }
     }
@@ -254,10 +265,14 @@ pub enum ForceKind {
     /// reach (0 = everywhere); `invert` pushes away. Appended after Kill:
     /// a kind's code is its discriminant.
     Attractor,
+    /// Particles ride an image input: its (r, g) as a velocity (px a
+    /// frame, times `strength`), or its r as a potential whose curl is the
+    /// flow. `follow` carries or pushes, as Turbulence does.
+    Field,
 }
 
 impl ForceKind {
-    pub const ALL: [ForceKind; 8] = [
+    pub const ALL: [ForceKind; 9] = [
         ForceKind::Gravity,
         ForceKind::Radial,
         ForceKind::Vortex,
@@ -266,6 +281,7 @@ impl ForceKind {
         ForceKind::FieldLines,
         ForceKind::Kill,
         ForceKind::Attractor,
+        ForceKind::Field,
     ];
 
     pub fn name(self) -> &'static str {
@@ -278,6 +294,7 @@ impl ForceKind {
             ForceKind::FieldLines => "field lines",
             ForceKind::Kill => "kill",
             ForceKind::Attractor => "attractor",
+            ForceKind::Field => "image field",
         }
     }
 
@@ -394,6 +411,9 @@ struct Flat {
     kill_shape: KillShape,
     size: [f32; 2],
     age: f32,
+    /// Image Field: the input and how it is read.
+    input: u32,
+    field_mode: FieldMode,
 }
 
 impl Default for Flat {
@@ -427,6 +447,8 @@ impl Default for Flat {
             kill_shape: KillShape::Circle,
             size: [400.0, 300.0],
             age: 60.0,
+            input: 0,
+            field_mode: FieldMode::Velocity,
         }
     }
 }
@@ -593,6 +615,47 @@ impl Default for Kill {
     }
 }
 
+/// How an Image Field reads its picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum FieldMode {
+    /// (r, g) is the velocity, px a frame.
+    #[default]
+    Velocity,
+    /// r is a potential; the flow is its curl (round its contours, never
+    /// up or down them), so it neither gathers nor spreads.
+    Potential,
+}
+
+impl FieldMode {
+    pub const ALL: [FieldMode; 2] = [FieldMode::Velocity, FieldMode::Potential];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            FieldMode::Velocity => "velocity (r, g)",
+            FieldMode::Potential => "potential (r): its curl",
+        }
+    }
+}
+
+/// Image Field: particles ride a picture on image input `input`.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(default))]
+pub struct FieldForce {
+    pub strength: f32,
+    pub follow: f32,
+    pub input: u32,
+    pub mode: FieldMode,
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Vec::is_empty"))]
+    pub sockets: Vec<String>,
+}
+
+impl Default for FieldForce {
+    fn default() -> Self {
+        FieldForce { sockets: Vec::new(), strength: 1.0, follow: 1.0, input: 0, mode: FieldMode::Velocity }
+    }
+}
+
 /// Field Lines: the field of `pairs` ± poles sat just under a ring
 /// (`center`, `radius`). `follow` 1 locks a particle's velocity onto its
 /// field line at `strength` px a frame — loops between poles, streamers
@@ -696,6 +759,7 @@ macro_rules! force_enum {
             Attractor(Attractor),
             Kill(Kill),
             FieldLines(FieldLinesParams),
+            Field(FieldForce),
         }
     };
 }
@@ -741,6 +805,7 @@ impl From<ForceDe> for Force {
                 ForceTagged::Attractor(x) => Force::Attractor(x),
                 ForceTagged::Kill(x) => Force::Kill(x),
                 ForceTagged::FieldLines(x) => Force::FieldLines(x),
+                ForceTagged::Field(x) => Force::Field(x),
             },
         }
     }
@@ -764,6 +829,7 @@ impl Force {
             ForceKind::FieldLines => Force::FieldLines(FieldLinesParams::default()),
             ForceKind::Kill => Force::Kill(Kill::default()),
             ForceKind::Attractor => Force::Attractor(Attractor::default()),
+            ForceKind::Field => Force::Field(FieldForce::default()),
         }
     }
 
@@ -777,6 +843,7 @@ impl Force {
             Force::Attractor(_) => ForceKind::Attractor,
             Force::Kill(_) => ForceKind::Kill,
             Force::FieldLines(_) => ForceKind::FieldLines,
+            Force::Field(_) => ForceKind::Field,
         }
     }
 
@@ -790,6 +857,7 @@ impl Force {
             Force::Attractor(x) => &x.sockets,
             Force::Kill(x) => &x.sockets,
             Force::FieldLines(x) => &x.sockets,
+            Force::Field(x) => &x.sockets,
         }
     }
 
@@ -803,6 +871,7 @@ impl Force {
             Force::Attractor(x) => &mut x.sockets,
             Force::Kill(x) => &mut x.sockets,
             Force::FieldLines(x) => &mut x.sockets,
+            Force::Field(x) => &mut x.sockets,
         }
     }
 
@@ -816,6 +885,7 @@ impl Force {
             Force::Turbulence(x) => Some(x.strength),
             Force::Attractor(x) => Some(x.strength),
             Force::FieldLines(x) => Some(x.strength),
+            Force::Field(x) => Some(x.strength),
             Force::Kill(_) => None,
         }
     }
@@ -829,6 +899,7 @@ impl Force {
             Force::Turbulence(x) => Some(&mut x.strength),
             Force::Attractor(x) => Some(&mut x.strength),
             Force::FieldLines(x) => Some(&mut x.strength),
+            Force::Field(x) => Some(&mut x.strength),
             Force::Kill(_) => None,
         }
     }
@@ -841,7 +912,7 @@ impl Force {
             Force::Attractor(x) => Some(&mut x.center),
             Force::Kill(x) => Some(&mut x.center),
             Force::FieldLines(x) => Some(&mut x.center),
-            Force::Gravity(_) | Force::Drag(_) | Force::Turbulence(_) => None,
+            Force::Gravity(_) | Force::Drag(_) | Force::Turbulence(_) | Force::Field(_) => None,
         }
     }
 
@@ -915,6 +986,9 @@ impl Force {
                 (f.kill_shape, f.center, f.radius, f.size, f.age, f.invert) =
                     (x.shape, x.center, x.radius, x.size, x.age, x.invert);
             }
+            Force::Field(x) => {
+                (f.strength, f.follow, f.input, f.field_mode) = (x.strength, x.follow, x.input, x.mode);
+            }
             Force::FieldLines(x) => {
                 f.strength = x.strength;
                 f.follow = x.follow;
@@ -980,6 +1054,13 @@ impl From<Flat> for Force {
                 size: f.size,
                 age: f.age,
                 invert: f.invert,
+            }),
+            ForceKind::Field => Force::Field(FieldForce {
+                sockets: Vec::new(),
+                strength: f.strength,
+                follow: f.follow,
+                input: f.input,
+                mode: f.field_mode,
             }),
             ForceKind::FieldLines => Force::FieldLines(FieldLinesParams {
                 sockets: Vec::new(),
@@ -1068,6 +1149,9 @@ pub struct RenderParams {
     pub blend: RenderBlend,
     /// Over: a particle's coverage at the middle of it (0..1).
     pub opacity: f32,
+    /// Multiply each particle's colour by an image input's picture where
+    /// the particle is now (None = off).
+    pub color_from: Option<u32>,
     /// Parameters given a value socket, in socket order (after the
     /// stream inputs): a Slider wired there drives it. "" is a socket
     /// taken away, kept so the ones after it keep their wires.
@@ -1096,6 +1180,7 @@ impl Default for RenderParams {
             mode: RenderMode::Streak,
             blend: RenderBlend::Add,
             opacity: 1.0,
+            color_from: None,
             sockets: Vec::new(),
         }
     }
@@ -1174,6 +1259,7 @@ impl PNode {
                 Force::Attractor(_) => &["strength", "centre x", "centre y", "core", "reach"],
                 Force::Kill(_) => &["centre x", "centre y", "radius", "size x", "size y", "age"],
                 Force::FieldLines(_) => &["speed", "follow"],
+                Force::Field(_) => &["strength", "follow"],
             },
             PNode::Merge | PNode::Slider { .. } => &[],
         }
@@ -1235,6 +1321,8 @@ impl PNode {
                 (Force::Kill(x), "age") => &mut x.age,
                 (Force::FieldLines(x), "speed") => &mut x.strength,
                 (Force::FieldLines(x), "follow") => &mut x.follow,
+                (Force::Field(x), "strength") => &mut x.strength,
+                (Force::Field(x), "follow") => &mut x.follow,
                 _ => return None,
             },
             (PNode::Merge | PNode::Slider { .. }, _) => return None,
@@ -1308,6 +1396,7 @@ impl PNode {
                 ForceKind::FieldLines => "Field Lines",
                 ForceKind::Kill => "Kill",
                 ForceKind::Attractor => "Attractor",
+                ForceKind::Field => "Image Field",
             },
             PNode::Merge => "Merge",
             PNode::Render(_) => "Render",
@@ -1392,6 +1481,12 @@ pub struct ParticlesParams {
     /// per frame from these; past the end it holds the last.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub samples: BTreeMap<String, Vec<f32>>,
+    /// A hash of the AUTHORED nodes upstream of the image inputs (params
+    /// and curves, never values at a frame), stamped by the app. It joins
+    /// the sim's hash, so an upstream edit re-simulates and playing never
+    /// does; the sim reads the inputs' frame on screen. TRANSIENT.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub input_key: u64,
 }
 
 impl Default for ParticlesParams {
@@ -1408,6 +1503,7 @@ impl Default for ParticlesParams {
             alpha: 1.0,
             graph: ParticleGraph::default(),
             samples: BTreeMap::new(),
+            input_key: 0,
         }
     }
 }
@@ -1447,6 +1543,9 @@ pub struct Compiled {
     /// Animated records, a frame each (empty = nothing animates); the
     /// layout `animate` reads (see `compile_in`).
     pub anim: Vec<f32>,
+    /// The proxy scale: canvas px a format px, how the image inputs map
+    /// onto the sim (never part of `sim_hash`).
+    pub proxy: f32,
 }
 
 impl ParticlesParams {
@@ -1508,6 +1607,27 @@ impl ParticlesParams {
             }
         }
         hit
+    }
+
+    /// Which image inputs the graph reads: (by the simulation — an Image
+    /// Field or an emitter from an image; by a Render's colour). Only
+    /// these are rendered, and only a read input makes the node slow.
+    pub fn inputs_read(&self) -> ([bool; PARTICLE_INPUTS], [bool; PARTICLE_INPUTS]) {
+        let (mut sim, mut look) = ([false; PARTICLE_INPUTS], [false; PARTICLE_INPUTS]);
+        let at = |k: u32| (k as usize).min(PARTICLE_INPUTS - 1);
+        for n in self.graph.nodes.values() {
+            match n {
+                PNode::Emit(e) if e.shape == EmitShape::FromImage => sim[at(e.input)] = true,
+                PNode::Force(Force::Field(f)) => sim[at(f.input)] = true,
+                PNode::Render(r) => {
+                    if let Some(k) = r.color_from {
+                        look[at(k)] = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        (sim, look)
     }
 
     /// The sim's origin frame (`start - preroll`): where samples begin.
@@ -1672,7 +1792,7 @@ impl ParticlesParams {
                 .wrapping_mul(7919)
                 .wrapping_add(salt.wrapping_mul(104729))
                 .wrapping_add(i as u32 * 31);
-            let alloc = EmitAlloc { slots, cap, rate, period, bn, first, every, seed };
+            let alloc = EmitAlloc { slots, cap, rate, period, bn, first, every, seed, format };
             let b = EMIT_BASE + i * EMIT_VEC4S;
             for (k, v) in emit_record(e, &alloc).iter().enumerate() {
                 put(&mut sim, b + k, *v);
@@ -1768,9 +1888,16 @@ impl ParticlesParams {
             f32::from_bits(substeps),
         ]);
         put(&mut sim, 1, [origin as f32, 1.0 / substeps as f32, f32::from_bits(nanim), f32::from_bits(nframes)]);
-        let sim_hash = crate::diskcache::content_hash(&[bytemuck::cast_slice(&sim), bytemuck::cast_slice(&anim)]);
+        // The inputs' authored key, only when the sim reads an input.
+        let key: u64 = if self.inputs_read().0.iter().any(|b| *b) { self.input_key } else { 0 };
+        let sim_hash = crate::diskcache::content_hash(&[
+            bytemuck::cast_slice(&sim),
+            bytemuck::cast_slice(&anim),
+            &key.to_le_bytes(),
+        ]);
 
         // Renders that have something to draw.
+        let look_key = self.inputs_read().1.iter().any(|b| *b);
         let mut renders = Vec::new();
         for (id, n) in &g.nodes {
             let PNode::Render(r) = n else { continue };
@@ -1827,9 +1954,16 @@ impl ParticlesParams {
             u[64] = if r.mode == RenderMode::Sprite { 1.0 } else { 0.0 };
             u[65] = if over { 1.0 } else { 0.0 };
             u[66] = fin(r.opacity, 0.0, 1.0);
+            // The input it takes colour from, + 1 (0 = none); and the
+            // inputs' authored key, so an upstream edit redraws.
+            u[67] = r.color_from.map_or(0.0, |k| k.min(PARTICLE_INPUTS as u32 - 1) as f32 + 1.0);
+            if look_key {
+                u[68] = f32::from_bits(self.input_key as u32);
+                u[69] = f32::from_bits((self.input_key >> 32) as u32);
+            }
             renders.push(u);
         }
-        Compiled { sim, sim_hash, renders, slots, origin, substeps, anim }
+        Compiled { sim, sim_hash, renders, slots, origin, substeps, anim, proxy }
     }
 }
 
@@ -1849,6 +1983,7 @@ struct EmitAlloc {
     first: f32,
     every: f32,
     seed: u32,
+    format: (u32, u32),
 }
 
 /// A force record's context that no socket drives.
@@ -1873,13 +2008,21 @@ fn deg(x: f32) -> f32 {
 
 /// An emitter's table record.
 fn emit_record(e: &EmitParams, a: &EmitAlloc) -> [[f32; 4]; EMIT_VEC4S] {
+    // From an image: anywhere in the format, unturned (b+1 = (0, 0, w, h)).
+    let img = e.shape == EmitShape::FromImage;
+    let (centre, size, angle) = if img {
+        ([0.0, 0.0], [a.format.0.max(1) as f32, a.format.1.max(1) as f32], 0.0)
+    } else {
+        (e.center, e.size, e.angle)
+    };
     [
         [f32::from_bits(a.slots), f32::from_bits(a.cap), a.rate, a.period],
-        [fin(e.center[0], -1e6, 1e6), fin(e.center[1], -1e6, 1e6), fin(e.size[0], 0.0, 1e6), fin(e.size[1], 0.0, 1e6)],
-        [deg(e.angle), e.shape.code(), fin(e.life, 0.0, 1e5), fin(e.life_var, 0.0, 1.0)],
+        [fin(centre[0], -1e6, 1e6), fin(centre[1], -1e6, 1e6), fin(size[0], 0.0, 1e6), fin(size[1], 0.0, 1e6)],
+        [deg(angle), e.shape.code(), fin(e.life, 0.0, 1e5), fin(e.life_var, 0.0, 1.0)],
         [fin(e.speed, -1e5, 1e5), fin(e.speed_var, 0.0, 1.0), deg(e.direction), fin(e.spread, 0.0, 360.0).to_radians()],
         [fin(e.normal, 0.0, 1.0), fin(e.spots, 0.0, 4096.0).floor(), fin(e.spot_size, 0.0, 1.0), fin(e.clump, 0.0, 1.0)],
         [f32::from_bits(a.seed), f32::from_bits(a.bn), a.first, a.every],
+        [e.input.min(PARTICLE_INPUTS as u32 - 1) as f32, 0.0, 0.0, 0.0],
     ]
 }
 
@@ -1894,6 +2037,15 @@ fn force_record(f: &Flat, c: &ForceCtx) -> [[f32; 4]; FORCE_VEC4S] {
         fin(f.strength, -1e5, 1e5) * if flip { -1.0 } else { 1.0 },
         fin(f.follow, 0.0, 1.0),
     ];
+    if f.kind == ForceKind::Field {
+        // b+1 = (input, potential?, -, -).
+        return [
+            head,
+            [f.input.min(PARTICLE_INPUTS as u32 - 1) as f32, if f.field_mode == FieldMode::Potential { 1.0 } else { 0.0 }, 0.0, 0.0],
+            [0.0, 0.0, 0.0, f32::from_bits(c.c0 as u32)],
+            [f32::from_bits(0), 0.0, 0.0, 0.0],
+        ];
+    }
     if f.kind == ForceKind::Kill {
         // Kill's lanes: the region. b+1 = (centre, -, radius), b+2 = (box
         // size | age), b+3 = (-, invert, -, shape).
@@ -2025,7 +2177,9 @@ fn field_charges(f: &Flat, seed: u32, out: &mut Vec<[f32; 5]>) {
 
 impl NodeDef for ParticlesParams {
     const NAME: &'static str = "Particles";
-    const INPUTS: usize = 0;
+    /// Image inputs inner nodes read by index (an Image Field, an
+    /// emitter "from image", a Render's colour).
+    const INPUTS: usize = PARTICLE_INPUTS;
     const MASK_INPUT: Option<usize> = None;
     /// The alpha gain.
     const VEC4_SLOTS: usize = 1;
@@ -2581,6 +2735,43 @@ mod tests {
         let c2 = p2.compile(1.0);
         assert_eq!(c2.sim_hash, c.sim_hash);
         assert!((c2.renders[0][7] - 9.0 * 0.02).abs() < 1e-6);
+    }
+
+    /// A graph that reads an image input says so, is slow (its input is a
+    /// pass of its own), gets that input as a fused subtree in the plan —
+    /// not through a filter stage — and its authored key moves the sim
+    /// only when the SIM reads it.
+    #[test]
+    fn an_image_input_is_read_planned_and_keyed() {
+        use crate::graph::{Graph, NodeKind};
+        let mut b = Builder::new();
+        let e = b.add(PNode::Emit(EmitParams { shape: EmitShape::FromImage, input: 2, ..Default::default() }), [0.0, 0.0]);
+        let r = b.add(PNode::Render(RenderParams { color_from: Some(1), ..Default::default() }), [0.0, 100.0]);
+        b.wire(e, r, 0);
+        let p = with(b.g);
+        assert_eq!(p.inputs_read(), ([false, false, true, false], [false, true, false, false]));
+        assert_eq!(crate::cost::speed_of(&NodeKind::Particles(p.clone())), crate::cost::Speed::Slow);
+        assert_eq!(crate::cost::speed_of(&NodeKind::Particles(with(fountain()))), crate::cost::Speed::Fast);
+        let keyed = ParticlesParams { input_key: 5, ..p.clone() };
+        assert_ne!(p.compile(1.0).sim_hash, keyed.compile(1.0).sim_hash, "the sim reads input 2");
+        let plan = |staged: bool| {
+            let mut g = Graph::default();
+            g.nodes.insert(1, NodeKind::Particles(p.clone()));
+            g.nodes.insert(2, NodeKind::read(0, ""));
+            if staged {
+                g.nodes.insert(3, NodeKind::Blur(Default::default()));
+                g.edges.insert((3, 0), 2);
+                g.edges.insert((1, 2), 3);
+            } else {
+                g.edges.insert((1, 2), 2);
+            }
+            g.view = Some(1);
+            crate::codegen::generate(&g).particle_inputs
+        };
+        let fused = plan(false);
+        assert_eq!(fused.len(), 1);
+        assert_eq!(fused[0].1.iter().map(|(k, _)| *k).collect::<Vec<_>>(), vec![2], "input 1 is unwired");
+        assert!(plan(true).is_empty(), "a stage upstream: left out, reads black");
     }
 
     #[test]

@@ -7367,6 +7367,11 @@ impl NodeKind {
                 return s("where each pixel samples the field: a UV map (red, green) or a \
                           position pass (rgb), as the node's coordinates mode says")
             }
+            NodeKind::Particles(_) => {
+                return s("a picture the particle graph reads by number: an Image Field rides \
+                          it, an emitter can be born where it is bright, a Render can take its \
+                          colour — read at the frame on screen; a filter upstream reads black")
+            }
             NodeKind::Noise(_) => {
                 return s("a matte the field graph reads as a number per pixel (its \
                           Field In) — e.g. a finer noise inside a shape")
@@ -7721,6 +7726,9 @@ impl NodeKind {
                 return if n.coords == NoiseCoords::Position { "position pass" } else { "uv map" }
             }
             NodeKind::Noise(_) => return "matte (read by the field)",
+            NodeKind::Particles(_) => {
+                return ["image 1", "image 2", "image 3", "image 4"].get(input).copied().unwrap_or("image")
+            }
             NodeKind::Spline(_) if input == 1 => return "camera",
             NodeKind::Spline(_) => return "matte (combined with)",
             NodeKind::MatteIn if input == 1 => return "alpha",

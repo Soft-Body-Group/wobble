@@ -44,6 +44,9 @@ struct Compiled {
     /// built from ONE module (the module compile is the expensive half, and
     /// the passes differ only in entry point).
     shader_pipelines: Vec<Vec<wgpu::ComputePipeline>>,
+    /// Parallel to plan.particle_inputs: one pipeline per image input a
+    /// Particles node reads.
+    particle_input_pipelines: Vec<Vec<wgpu::ComputePipeline>>,
     plan: GeneratedPlan,
 }
 
@@ -528,6 +531,15 @@ fn compile_plan(device: &wgpu::Device, plan: GeneratedPlan) -> (Option<Compiled>
             _ => Vec::new(),
         })
         .collect();
+    let particle_input_pipelines: Vec<Vec<_>> = plan
+        .particle_inputs
+        .iter()
+        .map(|(n, ins)| {
+            ins.iter()
+                .map(|(k, sh)| make_fused_pipeline(device, &format!("particles-input-{n}-{k}"), &sh.wgsl, sh.sources.len()))
+                .collect()
+        })
+        .collect();
     let main_pipeline =
         make_fused_pipeline(device, "fused-main", &plan.main.wgsl, plan.main.sources.len());
     #[cfg(not(target_arch = "wasm32"))]
@@ -552,7 +564,7 @@ fn compile_plan(device: &wgpu::Device, plan: GeneratedPlan) -> (Option<Compiled>
         return (None, total);
     }
     (
-        Some(Compiled { main_pipeline, blur_pipelines, aux_pipelines, shader_pipelines, plan }),
+        Some(Compiled { main_pipeline, blur_pipelines, aux_pipelines, shader_pipelines, particle_input_pipelines, plan }),
         total,
     )
 }
@@ -567,6 +579,9 @@ fn web_validate(plan: &GeneratedPlan) -> Option<String> {
     for (_, _, s, aux) in &plan.blurs {
         srcs.push(&s.wgsl);
         srcs.extend(aux.iter().map(|a| a.wgsl.as_str()));
+    }
+    for (_, ins) in &plan.particle_inputs {
+        srcs.extend(ins.iter().map(|(_, sh)| sh.wgsl.as_str()));
     }
     srcs.extend(plan.shaders.values().flat_map(|d| d.modules()));
     srcs.into_iter().find_map(|src| {
@@ -1645,6 +1660,18 @@ impl Compositor {
                 self.frame_bgs = None;
             }
             let layer = self.particle_layers.get_mut(id).unwrap();
+            // The image inputs this plan renders for the node, canvas-sized.
+            let mut used = [false; 4];
+            if let Some(plan) = self.current.and_then(|h| self.pipelines.get(&h)).map(|c| &c.plan) {
+                if let Some((_, ins)) = plan.particle_inputs.iter().find(|(n, _)| n == id) {
+                    for (k, _) in ins {
+                        used[(*k).min(3)] = true;
+                    }
+                }
+            }
+            if let Some((cw, ch)) = self.output.as_ref().map(|o| (o.width, o.height)) {
+                self.particle_raster.ensure_inputs(&self.device, layer, used, cw, ch);
+            }
             // The full-resolution format: its own size, or what an
             // inheriting node resolved to (the layer is at proxy).
             let fmt = if p.inherit { ((w as f32 / proxy).round() as u32, (h as f32 / proxy).round() as u32) } else { p.size };
@@ -2826,9 +2853,35 @@ impl Compositor {
                 }
             }
         }
-        // Particle layers whose frame or look moved: step, then draw.
+        // Particle layers whose frame or look moved: their image inputs
+        // rendered first (fused subtrees, at the frame on screen), then
+        // step, then draw.
         let dirty_particles: Vec<crate::graph::NodeId> =
             self.particle_layers.iter().filter(|(_, l)| l.dirty).map(|(id, _)| *id).collect();
+        if let Some((cw, ch)) = self.output_size() {
+            let compiled = &self.pipelines[&hash];
+            let mut runs: Vec<(&wgpu::ComputePipeline, wgpu::BindGroup)> = Vec::new();
+            for ((id, ins), pls) in compiled.plan.particle_inputs.iter().zip(&compiled.particle_input_pipelines) {
+                if !dirty_particles.contains(id) {
+                    continue;
+                }
+                let Some(layer) = self.particle_layers.get(id) else { continue };
+                for ((k, sh), pl) in ins.iter().zip(pls) {
+                    if let Some(view) = self.particle_raster.input_target(layer, *k) {
+                        runs.push((pl, self.fused_bind_group(pl, &sh.sources, view)));
+                    }
+                }
+            }
+            for (pl, bg) in &runs {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("particles-input"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(pl);
+                pass.set_bind_group(0, bg, &[]);
+                pass.dispatch_workgroups(cw.div_ceil(8), ch.div_ceil(8), 1);
+            }
+        }
         for id in dirty_particles {
             let layer = self.particle_layers.get_mut(&id).unwrap();
             self.particle_raster.encode(&self.device, encoder, layer, self.particle_budget);

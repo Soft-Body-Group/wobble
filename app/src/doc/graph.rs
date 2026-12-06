@@ -1433,6 +1433,7 @@ impl EditorGraph {
             if let NodeKind::Particles(p) = &mut kind {
                 p.time = t.unwrap_or(0.0);
                 crate::nodes::particles::sample_sliders(p, &n.anim, t);
+                crate::nodes::particles::stamp_inputs(self, *id, p);
             }
             // A Text's wiggles run on the clock, and a String wired into
             // its words port says what it says.

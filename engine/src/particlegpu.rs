@@ -54,8 +54,36 @@ fn rnd(a: u32, k: u32) -> f32 {
 fn sim_wgsl() -> String {
     format!(
         "const EB: u32 = {EMIT_BASE}u;\nconst EV: u32 = {EMIT_VEC4S}u;\nconst FB: u32 = {FORCE_BASE}u;\n\
-         const FV: u32 = {FORCE_VEC4S}u;\nconst CB: u32 = {CHARGE_BASE}u;\n{COMMON_WGSL}{SIM_BODY}"
+         const FV: u32 = {FORCE_VEC4S}u;\nconst CB: u32 = {CHARGE_BASE}u;\n{COMMON_WGSL}{}\n\
+         @group(0) @binding(8) var<uniform> inu: vec4f;\n{SIM_BODY}",
+        img_wgsl(3, 7)
     )
+}
+
+/// The image inputs as WGSL: four textures from binding `first`, a
+/// sampler at `samp`, and `img(k, t)` — input `k` at `t` in its own
+/// (canvas) pixels, black outside it.
+fn img_wgsl(first: u32, samp: u32) -> String {
+    let mut s = String::new();
+    for k in 0..4 {
+        s += &format!("@group(0) @binding({}) var in{k}: texture_2d<f32>;\n", first + k);
+    }
+    s += &format!("@group(0) @binding({samp}) var insamp: sampler;\n");
+    s += r#"
+fn img(k: u32, t: vec2f) -> vec4f {
+    var d = vec2f(textureDimensions(in0));
+    if (k == 1u) { d = vec2f(textureDimensions(in1)); }
+    if (k == 2u) { d = vec2f(textureDimensions(in2)); }
+    if (k == 3u) { d = vec2f(textureDimensions(in3)); }
+    let uv = t / max(d, vec2f(1.0));
+    if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0))) { return vec4f(0.0); }
+    if (k == 1u) { return textureSampleLevel(in1, insamp, uv, 0.0); }
+    if (k == 2u) { return textureSampleLevel(in2, insamp, uv, 0.0); }
+    if (k == 3u) { return textureSampleLevel(in3, insamp, uv, 0.0); }
+    return textureSampleLevel(in0, insamp, uv, 0.0);
+}
+"#;
+    s
 }
 
 const SIM_BODY: &str = r#"
@@ -206,6 +234,7 @@ fn step(@builtin(global_invocation_id) gid: vec3u) {
         let ed = dir(d.z);
         var lp = vec2f(0.0);
         var nrm = ed;
+        var born = true;
         let th = u * TAU;
         if (shape == 1u) {
             lp = vec2f((u - 0.5) * b.z, 0.0);
@@ -219,6 +248,23 @@ fn step(@builtin(global_invocation_id) gid: vec3u) {
         } else if (shape == 4u) {
             lp = vec2f((u - 0.5) * b.z, (v - 0.5) * b.w);
             nrm = vec2f(0.0, -1.0);
+        } else if (shape == 5u) {
+            // From an image: up to 8 tries, each kept as often as the
+            // picture is bright there; none kept, no birth. (b.zw is the
+            // format, b.xy the origin.)
+            let k = u32(sim[eb + 6u].x + 0.5);
+            var ok = false;
+            for (var t = 0u; t < 8u; t = t + 1u) {
+                let qq = vec2f(rnd(h, 20u + 2u * t), rnd(h, 21u + 2u * t)) * b.zw;
+                let ci = img(k, qq * inu.x);
+                let dens = clamp(dot(ci.rgb, vec3f(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+                if (rnd(h, 40u + t) < dens) {
+                    lp = qq;
+                    ok = true;
+                    break;
+                }
+            }
+            born = ok;
         }
         lp = turn(lp, c.x);
         if (shape == 1u || shape == 4u) { nrm = turn(nrm, c.x); }
@@ -228,7 +274,7 @@ fn step(@builtin(global_invocation_id) gid: vec3u) {
         let spd = d.x * (1.0 + d.y * (rnd(h, 9u) * 2.0 - 1.0));
         let vel = vec2f(cos(ang), sin(ang)) * spd;
         p0 = vec4f(b.xy + lp + vel * frac, vel);
-        p1 = vec4f(frac, life, rnd(h, 10u), select(0.0, f32(e + 1u), life > 0.0));
+        p1 = vec4f(frac, life, rnd(h, 10u), select(0.0, f32(e + 1u), life > 0.0 && born));
         p2 = vec4f(0.0);
     }
 
@@ -399,6 +445,23 @@ fn step(@builtin(global_invocation_id) gid: vec3u) {
                     // 1/r^2 beyond it; same reach as Radial.
                     let c2 = fy.x * fy.x;
                     vel -= d / l * str * c2 / (l * l + c2) * fall * dt;
+                } else if (kind == 8u) {
+                    // Image Field: the input's (r, g) as canvas pixels a
+                    // frame (x right, y down — a Flow node's vectors), or
+                    // its r as a potential whose curl is the flow (per 100
+                    // px), times strength. Carried or pushed, as Turbulence.
+                    let k = u32(fx.x + 0.5);
+                    let q = pos * inu.x;
+                    var cv = vec2f(0.0);
+                    if (fx.y > 0.5) {
+                        let gx = img(k, q + vec2f(1.0, 0.0)).r - img(k, q - vec2f(1.0, 0.0)).r;
+                        let gy = img(k, q + vec2f(0.0, 1.0)).r - img(k, q - vec2f(0.0, 1.0)).r;
+                        cv = vec2f(gy, -gx) * 0.5 * inu.x * 100.0 * str;
+                    } else {
+                        cv = img(k, q).rg / max(inu.x, 1e-3) * str;
+                    }
+                    vel += cv * (1.0 - fa.w) * dt;
+                    adv += cv * fa.w;
                 }
             }
             pos += (vel + adv) * dt;
@@ -417,7 +480,7 @@ fn step(@builtin(global_invocation_id) gid: vec3u) {
 "#;
 
 fn draw_wgsl() -> String {
-    format!("const RV: u32 = {RENDER_VEC4S}u;\n{COMMON_WGSL}{DRAW_WGSL}")
+    format!("const RV: u32 = {RENDER_VEC4S}u;\n{COMMON_WGSL}{}{DRAW_WGSL}", img_wgsl(2, 6))
 }
 
 const DRAW_WGSL: &str = r#"
@@ -486,6 +549,11 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VO {
     if (sz <= 0.0) { return o; }
     let proxy = ru.v[0].z;
     let p = p0.xy * proxy;
+    // Colour from an image input, where the particle is now.
+    if (ru.v[16].w > 0.5) {
+        let ci = img(u32(ru.v[16].w - 0.5), p);
+        col = vec4f(col.rgb * ci.rgb, col.w);
+    }
     let sp = length(p0.zw);
     var along = vec2f(1.0, 0.0);
     if (sp > 1e-5) { along = p0.zw / sp; }
@@ -561,6 +629,9 @@ pub struct ParticleRaster {
     draw_layout: wgpu::BindGroupLayout,
     /// TIMESTAMP_QUERY granted: a bounded catch-up measures its own steps.
     timestamps: bool,
+    /// What an unread image input binds, and how inputs are sampled.
+    blank: wgpu::TextureView,
+    in_sampler: wgpu::Sampler,
 }
 
 /// A bounded catch-up's GPU clock: the first and last sim pass of one
@@ -600,6 +671,14 @@ pub struct ParticleLayer {
     /// the workgroups `animate` takes (0 = nothing animates).
     anim_buf: wgpu::Buffer,
     anim_groups: u32,
+    /// Image inputs the graph reads, canvas-sized, rendered by the
+    /// compositor before the sim (`input_target`); `inu` = (canvas px a
+    /// format px, -, -, -). `inputs_gen` moves when a texture is
+    /// (re)made, and the bind groups follow it.
+    inputs: [Option<(wgpu::Texture, wgpu::TextureView)>; 4],
+    inu: wgpu::Buffer,
+    inputs_gen: u64,
+    bound_gen: u64,
     state: Option<wgpu::Buffer>,
     sim_bind: Option<wgpu::BindGroup>,
     slots: u32,
@@ -638,6 +717,28 @@ impl ParticleLayer {
     }
 }
 
+fn tex(binding: u32, vis: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: vis,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+fn samp(binding: u32, vis: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: vis,
+        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+        count: None,
+    }
+}
+
 fn storage(binding: u32, read_only: bool, vis: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
@@ -664,6 +765,21 @@ impl ParticleRaster {
                 storage(0, false, wgpu::ShaderStages::COMPUTE),
                 storage(1, false, wgpu::ShaderStages::COMPUTE),
                 storage(2, true, wgpu::ShaderStages::COMPUTE),
+                tex(3, wgpu::ShaderStages::COMPUTE),
+                tex(4, wgpu::ShaderStages::COMPUTE),
+                tex(5, wgpu::ShaderStages::COMPUTE),
+                tex(6, wgpu::ShaderStages::COMPUTE),
+                samp(7, wgpu::ShaderStages::COMPUTE),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -701,6 +817,11 @@ impl ParticleRaster {
                     },
                     count: None,
                 },
+                tex(2, wgpu::ShaderStages::VERTEX),
+                tex(3, wgpu::ShaderStages::VERTEX),
+                tex(4, wgpu::ShaderStages::VERTEX),
+                tex(5, wgpu::ShaderStages::VERTEX),
+                samp(6, wgpu::ShaderStages::VERTEX),
             ],
         });
         let dpl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -748,7 +869,25 @@ impl ParticleRaster {
         });
         let (draw, draw_over) = (pipe(add), pipe(over));
         let timestamps = device.features().contains(wgpu::Features::TIMESTAMP_QUERY);
-        Self { reset, step, tick, animate, sim_layout, draw, draw_over, draw_layout, timestamps }
+        let blank = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("particles-input-blank"),
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba16Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let in_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("particles-input"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        Self { reset, step, tick, animate, sim_layout, draw, draw_over, draw_layout, timestamps, blank, in_sampler }
     }
 
     pub fn make_layer(&self, device: &wgpu::Device, w: u32, h: u32) -> ParticleLayer {
@@ -775,9 +914,19 @@ impl ParticleRaster {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let inu = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("particles-inputs-u"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         ParticleLayer {
             anim_buf,
             anim_groups: 0,
+            inputs: [None, None, None, None],
+            inu,
+            inputs_gen: 0,
+            bound_gen: u64::MAX,
             texture,
             view,
             width: w,
@@ -910,16 +1059,8 @@ impl ParticleRaster {
                 layer.renders.clear();
                 layer.render_hash = u64::MAX;
             }
-            if let (true, Some(state)) = (rebind, &layer.state) {
-                layer.sim_bind = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("particles-sim"),
-                    layout: &self.sim_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: layer.sim_buf.as_entire_binding() },
-                        wgpu::BindGroupEntry { binding: 1, resource: state.as_entire_binding() },
-                        wgpu::BindGroupEntry { binding: 2, resource: layer.anim_buf.as_entire_binding() },
-                    ],
-                }));
+            if rebind {
+                layer.bound_gen = u64::MAX;
             }
             layer.origin = c.origin;
             layer.sim_hash = c.sim_hash;
@@ -930,6 +1071,34 @@ impl ParticleRaster {
             // (`drawn` survives: until the new sim catches up, the last
             // finished picture stays on screen.)
             layer.drawn = layer.drawn.map(|(f, _)| (f, u64::MAX));
+        }
+        // How the inputs map onto the sim's pixels (canvas px a format px).
+        queue.write_buffer(&layer.inu, 0, bytemuck::cast_slice(&[c.proxy, 0.0, 0.0, 0.0]));
+        // A new state, anim table or input texture: bind them all again
+        // (the draws too — they read the state and the inputs).
+        if layer.bound_gen != layer.inputs_gen {
+            if let Some(state) = &layer.state {
+                let views: Vec<&wgpu::TextureView> =
+                    layer.inputs.iter().map(|t| t.as_ref().map_or(&self.blank, |t| &t.1)).collect();
+                let mut entries = vec![
+                    wgpu::BindGroupEntry { binding: 0, resource: layer.sim_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: state.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 2, resource: layer.anim_buf.as_entire_binding() },
+                ];
+                for (k, v) in views.iter().enumerate() {
+                    entries.push(wgpu::BindGroupEntry { binding: 3 + k as u32, resource: wgpu::BindingResource::TextureView(v) });
+                }
+                entries.push(wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Sampler(&self.in_sampler) });
+                entries.push(wgpu::BindGroupEntry { binding: 8, resource: layer.inu.as_entire_binding() });
+                layer.sim_bind = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("particles-sim"),
+                    layout: &self.sim_layout,
+                    entries: &entries,
+                }));
+                layer.renders.clear();
+                layer.render_hash = u64::MAX;
+                layer.bound_gen = layer.inputs_gen;
+            }
         }
         // The look, with the layer's size filled in.
         let mut rs = c.renders.clone();
@@ -947,13 +1116,19 @@ impl ParticleRaster {
                         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                         mapped_at_creation: false,
                     });
+                    let mut entries = vec![
+                        wgpu::BindGroupEntry { binding: 0, resource: state.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: buf.as_entire_binding() },
+                    ];
+                    for (k, t) in layer.inputs.iter().enumerate() {
+                        let v = t.as_ref().map_or(&self.blank, |t| &t.1);
+                        entries.push(wgpu::BindGroupEntry { binding: 2 + k as u32, resource: wgpu::BindingResource::TextureView(v) });
+                    }
+                    entries.push(wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&self.in_sampler) });
                     let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("particles-draw"),
                         layout: &self.draw_layout,
-                        entries: &[
-                            wgpu::BindGroupEntry { binding: 0, resource: state.as_entire_binding() },
-                            wgpu::BindGroupEntry { binding: 1, resource: buf.as_entire_binding() },
-                        ],
+                        entries: &entries,
                     });
                     layer.renders.push(RenderSlot { buf, bind, over: false });
                 }
@@ -969,6 +1144,37 @@ impl ParticleRaster {
         if layer.drawn != Some((frame, layer.render_hash)) {
             layer.dirty = true;
         }
+    }
+
+    /// Keep a canvas-sized texture for each image input the graph reads
+    /// (`used`), drop the rest. Call before [`Self::set`], which binds them.
+    pub fn ensure_inputs(&self, device: &wgpu::Device, layer: &mut ParticleLayer, used: [bool; 4], w: u32, h: u32) {
+        for (k, u) in used.iter().enumerate() {
+            let fits = layer.inputs[k].as_ref().is_some_and(|t| t.0.width() == w && t.0.height() == h);
+            if *u && !fits {
+                let t = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("particles-input"),
+                    size: wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba16Float,
+                    usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                });
+                let v = t.create_view(&Default::default());
+                layer.inputs[k] = Some((t, v));
+                layer.inputs_gen += 1;
+            } else if !*u && layer.inputs[k].is_some() {
+                layer.inputs[k] = None;
+                layer.inputs_gen += 1;
+            }
+        }
+    }
+
+    /// Where the compositor renders image input `k`.
+    pub fn input_target<'a>(&self, layer: &'a ParticleLayer, k: usize) -> Option<&'a wgpu::TextureView> {
+        layer.inputs.get(k)?.as_ref().map(|t| &t.1)
     }
 
     fn dispatch(&self, encoder: &mut wgpu::CommandEncoder, layer: &ParticleLayer, pipe: &wgpu::ComputePipeline, n: u32) {

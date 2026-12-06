@@ -144,6 +144,19 @@ pub fn speed_of(kind: &NodeKind) -> Speed {
         // A Neon Render draws its models once per shutter sample, in passes
         // of its own, whenever its scene moves.
         NodeKind::NeonRender(_) => Speed::Slow,
+        // A Particles node that reads an image input renders that input
+        // in a pass of its own every frame it simulates — and an animated
+        // one is read at the frame on screen, so a Bake before the input
+        // (or below the node) is the answer the red points at. Reading
+        // none, it is a source like any other.
+        NodeKind::Particles(p) => {
+            let (sim, look) = p.inputs_read();
+            if sim.iter().chain(&look).any(|b| *b) {
+                Speed::Slow
+            } else {
+                Speed::Fast
+            }
+        }
         // A Blender node's cost is a PROCESS: every frame is a round trip
         // to Blender — a viewport draw and a copy back (slow), or a real
         // render, seconds a frame in Cycles (heavy). No pass of ours, so
