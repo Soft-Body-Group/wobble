@@ -268,6 +268,20 @@ pub(crate) fn panel(
             }
             ui.weak("input x → output y, smooth through every key, flat past the ends");
         }
+        FieldNode::Gabor { kind, scale, freq, angle, spread, seed, speed } => {
+            ui.horizontal(|ui| {
+                for k in GaborKind::ALL {
+                    ui.selectable_value(kind, k, k.name());
+                }
+            });
+            row(ui, rcx, "scale", scale, 0.005, 1.0, Some(0));
+            row(ui, rcx, "frequency", freq, 0.0, 6.0, Some(1));
+            row(ui, rcx, "angle", angle, -180.0, 180.0, Some(2));
+            row(ui, rcx, "spread", spread, 0.0, 1.0, Some(3));
+            row(ui, rcx, "seed", seed, 0.0, 256.0, Some(4));
+            row(ui, rcx, "speed x", speed, -4.0, 4.0, None);
+            ui.weak("wire a field into angle or frequency to steer the stripes");
+        }
         FieldNode::BiasGain { bias, gain } => {
             row(ui, rcx, "bias", bias, 0.0, 1.0, Some(1));
             row(ui, rcx, "gain", gain, 0.0, 1.0, Some(2));

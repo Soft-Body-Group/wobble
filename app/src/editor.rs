@@ -903,6 +903,17 @@ pub fn node_catalog() -> Vec<NodeEntry> {
         }),
         // --- noise fields (inside a Noise node only) --------------------
         e(FieldPattern, "fBm", false, |_| NodeKind::Field(fld::FieldNode::default())),
+        e(FieldPattern, "Gabor", false, |_| {
+            NodeKind::Field(fld::FieldNode::Gabor {
+                kind: fld::GaborKind::Phasor,
+                scale: 0.05,
+                freq: 1.5,
+                angle: 30.0,
+                spread: 0.1,
+                seed: 0.0,
+                speed: 1.0,
+            })
+        }),
         e(FieldPattern, "Voronoi", false, |_| {
             NodeKind::Field(fld::FieldNode::Voronoi {
                 mode: fld::VoronoiMode::F1,

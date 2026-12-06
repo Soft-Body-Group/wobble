@@ -708,6 +708,59 @@ impl FbmMore {
     }
 }
 
+/// Gabor's two readings of its wavelets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum GaborKind {
+    #[default]
+    Gabor,
+    Phasor,
+}
+
+impl GaborKind {
+    pub const ALL: [GaborKind; 2] = [GaborKind::Gabor, GaborKind::Phasor];
+    pub fn name(self) -> &'static str {
+        match self {
+            GaborKind::Gabor => "gabor",
+            GaborKind::Phasor => "phasor",
+        }
+    }
+}
+
+/// Gabor's sum times this has about an fBm's spread. Measured.
+const GABOR_K: f32 = 0.4;
+
+/// `nzf_gabor`: `u` in cells, `ang` radians, `t` a phase shift.
+pub fn gabor_cpu(u: [f32; 2], freq: f32, ang: f32, spread: f32, seed: u32, kind: f32, t: f32) -> f32 {
+    let base = [u[0].floor(), u[1].floor()];
+    let (mut g, mut re, mut im) = (0.0f32, 0.0f32, 0.0f32);
+    let z = |x: f32| (x as i32) as u32;
+    for j in -1..=1 {
+        for i in -1..=1 {
+            let c = [base[0] + i as f32, base[1] + j as f32];
+            let mut h = hash_u32(z(c[0]) ^ hash_u32(z(c[1]) ^ seed));
+            for _ in 0..4 {
+                let mut next = || {
+                    h = hash_u32(h);
+                    (h & 0xffff) as f32 / 65535.0
+                };
+                let (x, y, r, ph) = (next(), next(), next(), next());
+                let d = [u[0] - c[0] - x, u[1] - c[1] - y];
+                let env = (-std::f32::consts::PI * 4.0 * (d[0] * d[0] + d[1] * d[1])).exp();
+                let th = ang + spread * std::f32::consts::PI * (r - 0.5);
+                let a = std::f32::consts::TAU * (freq * (d[0] * th.cos() + d[1] * th.sin()) + ph) + t;
+                g += env * a.cos();
+                re += env * a.cos();
+                im += env * a.sin();
+            }
+        }
+    }
+    if kind == 1.0 {
+        return 0.5 + 0.5 * im / (re * re + im * im).sqrt().max(1e-6);
+    }
+    fbm_knee(0.5 + g * GABOR_K)
+}
+
 /// What a Time node reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -912,6 +965,15 @@ pub enum FieldNode {
     /// midtones, gain pushes them towards (or away from) the ends. 0.5 is
     /// no change for either. Sockets field 0, bias 1, gain 2.
     BiasGain { bias: f32, gain: f32 },
+    /// Sparse-convolution noise: wavelets scattered four to a cell, each a
+    /// stripe pattern under a gaussian. `Gabor` sums them (stripes with a
+    /// noisy contrast); `Phasor` keeps only the phase of the sum, so the
+    /// stripes have one even contrast everywhere. Orientation and frequency
+    /// are read AT THE PIXEL, so wiring a field into them steers the stripes
+    /// (a flow of fingerprint lines). Flat: on a latlong or a position pass
+    /// it is read at the point's flat place. Sockets scale 0, frequency 1,
+    /// angle 2, spread 3, seed 4.
+    Gabor { kind: GaborKind, scale: f32, freq: f32, angle: f32, spread: f32, seed: f32, speed: f32 },
     Voronoi {
         mode: VoronoiMode,
         scale: [f32; 2],
@@ -1179,6 +1241,7 @@ impl FieldNode {
             FieldNode::Advect { .. } => "Advect",
             FieldNode::Curve { .. } => "Curve",
             FieldNode::BiasGain { .. } => "Bias Gain",
+            FieldNode::Gabor { .. } => "Gabor",
             FieldNode::Gradient { .. } => "Gradient",
             FieldNode::Output => "Output",
             FieldNode::MaskIn => "Mask",
@@ -1251,6 +1314,13 @@ impl FieldNode {
             FieldNode::Advect { .. } => vec![fi("field", 0), fi("x", 2), fi("y", 3), fi("amount", 1)],
             FieldNode::Curve { .. } => vec![fi("field", 0)],
             FieldNode::BiasGain { .. } => vec![fi("field", 0), fi("bias", 0), fi("gain", 1)],
+            FieldNode::Gabor { .. } => vec![
+                fi("scale", 0),
+                fi("frequency", 1),
+                fi("angle", 2),
+                fi("spread", 3),
+                fi("seed", 4),
+            ],
             FieldNode::Xform { mode, .. } => {
                 let mut v = vec![fi("field", 0), fi("centre x", 0), fi("centre y", 1)];
                 for (i, n) in mode.params().iter().enumerate() {
@@ -1305,6 +1375,11 @@ impl FieldNode {
             (FieldNode::Advect { amount, .. }, 3) => *amount,
             (FieldNode::BiasGain { bias, .. }, 1) => *bias,
             (FieldNode::BiasGain { gain, .. }, 2) => *gain,
+            (FieldNode::Gabor { scale, .. }, 0) => *scale,
+            (FieldNode::Gabor { freq, .. }, 1) => *freq,
+            (FieldNode::Gabor { angle, .. }, 2) => *angle,
+            (FieldNode::Gabor { spread, .. }, 3) => *spread,
+            (FieldNode::Gabor { seed, .. }, 4) => *seed,
             (FieldNode::Xform { center, .. }, 1) => center[0],
             (FieldNode::Xform { center, .. }, 2) => center[1],
             (FieldNode::Xform { mode: XformMode::Rotate, angle, .. }, 3) => *angle,
@@ -1352,6 +1427,11 @@ impl FieldNode {
             (FieldNode::Advect { amount, .. }, 3) => amount,
             (FieldNode::BiasGain { bias, .. }, 1) => bias,
             (FieldNode::BiasGain { gain, .. }, 2) => gain,
+            (FieldNode::Gabor { scale, .. }, 0) => scale,
+            (FieldNode::Gabor { freq, .. }, 1) => freq,
+            (FieldNode::Gabor { angle, .. }, 2) => angle,
+            (FieldNode::Gabor { spread, .. }, 3) => spread,
+            (FieldNode::Gabor { seed, .. }, 4) => seed,
             (FieldNode::Xform { center, .. }, 1) => &mut center[0],
             (FieldNode::Xform { center, .. }, 2) => &mut center[1],
             (FieldNode::Xform { mode: XformMode::Rotate, angle, .. }, 3) => angle,
@@ -1389,6 +1469,7 @@ impl FieldNode {
             FieldNode::Curve { .. } => 1 + CURVE_KEYS / 2,
             FieldNode::Warp { .. } | FieldNode::Shape { .. } | FieldNode::Xform { .. } => 2,
             FieldNode::Voronoi { .. } => 3,
+            FieldNode::Gabor { .. } => 2,
             // Two headers, then the subdivided outline: points 2 per vec4,
             // feathers 4 per vec4. The COUNT is topology (it moves the slot
             // span); everything else in here is a uniform.
@@ -1437,6 +1518,7 @@ impl FieldNode {
             | FieldNode::Const { .. }
             | FieldNode::Input { .. }
             | FieldNode::Time { .. }
+            | FieldNode::Gabor { .. }
             | FieldNode::Fbm { .. }
             | FieldNode::Voronoi { .. }
             | FieldNode::Spline { .. }
@@ -1526,6 +1608,15 @@ impl FieldNode {
             FieldNode::BiasGain { bias, gain } => {
                 put(v, 0, bias);
                 put(v, 1, gain);
+            }
+            FieldNode::Gabor { kind, scale, freq, angle, spread, seed, speed } => {
+                put(v, 0, scale);
+                put(v, 1, freq);
+                put(v, 2, angle);
+                put(v, 3, spread);
+                put(v, 4, seed);
+                put(v, 5, kind as u32 as f32);
+                put(v, 6, speed);
             }
             FieldNode::Voronoi { mode, scale, jitter, seed, speed, more } => {
                 put(v, 0, scale[0]);
@@ -1629,6 +1720,7 @@ impl FieldNode {
             FieldNode::Advect { .. } => 17,
             FieldNode::Curve { .. } => 18,
             FieldNode::BiasGain { .. } => 19,
+            FieldNode::Gabor { .. } => 20,
             // The mode decides how many sockets are read.
             FieldNode::Xform { mode, .. } => 15 + (*mode as u64) * 16,
             FieldNode::Gradient { axis, .. } => 10 + (*axis as u64) * 16,
@@ -2046,6 +2138,38 @@ fn nzf_fbmx(q: vec3f, oct_in: u32, lac: f32, gn: f32, seed: u32, mode: f32, a: v
     if (b.y == 1.0) { return ks * dsum.x / c.y; }
     return ks * dsum.y / c.z;
 }
+// `gabor_cpu`: four wavelets a cell over the 3x3 cells about `u`.
+fn nzf_gabor(u: vec2f, freq: f32, ang: f32, spread: f32, seed: u32, kind: f32, t: f32) -> f32 {
+    let base = floor(u);
+    var g = 0.0;
+    var re = 0.0;
+    var im = 0.0;
+    for (var j = -1; j <= 1; j++) {
+        for (var i = -1; i <= 1; i++) {
+            let c = base + vec2f(f32(i), f32(j));
+            var h = fbm_hash(bitcast<u32>(i32(c.x)) ^ fbm_hash(bitcast<u32>(i32(c.y)) ^ seed));
+            for (var k = 0; k < 4; k++) {
+                h = fbm_hash(h);
+                let x = f32(h & 0xffffu) / 65535.0;
+                h = fbm_hash(h);
+                let y = f32(h & 0xffffu) / 65535.0;
+                h = fbm_hash(h);
+                let r = f32(h & 0xffffu) / 65535.0;
+                h = fbm_hash(h);
+                let ph = f32(h & 0xffffu) / 65535.0;
+                let d = u - c - vec2f(x, y);
+                let env = exp(-3.14159265 * 4.0 * dot(d, d));
+                let th = ang + spread * 3.14159265 * (r - 0.5);
+                let a = 6.28318531 * (freq * (d.x * cos(th) + d.y * sin(th)) + ph) + t;
+                g += env * cos(a);
+                re += env * cos(a);
+                im += env * sin(a);
+            }
+        }
+    }
+    if (kind == 1.0) { return 0.5 + 0.5 * im / max(sqrt(re * re + im * im), 1e-6); }
+    return fbm_knee(0.5 + g * __GABOR_K__);
+}
 // `ramp_cpu`: count at P.v[base].x, then (position, r, g, b) per vec4.
 fn nzf_ramp(x: f32, base: u32) -> vec3f {
     let n = u32(P.v[base].x);
@@ -2154,6 +2278,7 @@ pub fn field_wgsl() -> String {
         .replace("__SIMPLEX_K__", &format!("{SIMPLEX_K:?}"))
         .replace("__MEAN_TURB__", &format!("{MEAN_TURB:?}"))
         .replace("__MEAN_RIDGE__", &format!("{MEAN_RIDGE:?}"))
+        .replace("__GABOR_K__", &format!("{GABOR_K:?}"))
 }
 
 /// Compile a noise sub-graph into WGSL functions.
@@ -2306,7 +2431,10 @@ fn emit(
     }
     // What is DRAWN on the picture (a Coord, a Shape, a Roto) stays on the
     // picture: the flat point this sphere point unwraps to.
-    let drawn = matches!(f, FieldNode::Coord { .. } | FieldNode::Shape { .. } | FieldNode::Spline { .. });
+    let drawn = matches!(
+        f,
+        FieldNode::Coord { .. } | FieldNode::Shape { .. } | FieldNode::Spline { .. } | FieldNode::Gabor { .. }
+    );
     let flat = match space {
         Space::Sphere(scale) if drawn => {
             writeln!(body, "    let pf = nzs_flat(p, {scale});").unwrap();
@@ -2431,6 +2559,20 @@ fn emit(
         }
         FieldNode::BiasGain { .. } => {
             writeln!(body, "    return nzf_biasgain({}, {}, {});", arg(0, "p"), arg(1, "p"), arg(2, "p")).unwrap();
+        }
+        FieldNode::Gabor { .. } => {
+            writeln!(body, "    let sc = max(abs({}), 1e-5);", arg(0, "p")).unwrap();
+            writeln!(
+                body,
+                "    return nzf_gabor({flat} / sc, {}, radians({}), {}, u32(max({} + sd, 0.0)), {}, ({phase}) * {} * 6.28318531);",
+                arg(1, "p"),
+                arg(2, "p"),
+                arg(3, "p"),
+                arg(4, "p"),
+                lit(5),
+                lit(6)
+            )
+            .unwrap();
         }
         FieldNode::Voronoi { .. } => {
             writeln!(body, "    let sx = max(abs({}), 1e-5);", arg(0, "p")).unwrap();
@@ -3311,6 +3453,18 @@ pub fn eval_one(
         }
         FieldNode::Curve { ref keys } => curve_cpu(&curve_keys(keys), arg!(0, p, 0.0)),
         FieldNode::BiasGain { bias, gain } => bias_gain_cpu(arg!(0, p, 0.0), arg!(1, p, bias), arg!(2, p, gain)),
+        FieldNode::Gabor { kind, scale, freq, angle, spread, seed, speed } => {
+            let sc = arg!(0, p, scale).abs().max(1e-5);
+            gabor_cpu(
+                [p[0] / sc, p[1] / sc],
+                arg!(1, p, freq),
+                arg!(2, p, angle).to_radians(),
+                arg!(3, p, spread),
+                (arg!(4, p, seed) + sd).max(0.0) as u32,
+                kind as u32 as f32,
+                phase * speed * std::f32::consts::TAU,
+            )
+        }
         FieldNode::Fbm { mode, scale, offset, lacunarity, gain, seed, octaves, speed, uniform, more } => {
             let pc = [input(8, p, sd).unwrap_or(p[0]), input(9, p, sd).unwrap_or(p[1])];
             let su = arg!(7, p, uniform);
@@ -4135,5 +4289,44 @@ mod voronoi_tests {
         // Another metric, another picture.
         let man = eval_cpu(&vor(VoronoiMode::F1, VoronoiMetric::Manhattan), p, 0.0, 0.0, 1.0);
         assert!((man - f1).abs() > 1e-4);
+    }
+}
+
+
+#[cfg(test)]
+mod gabor_tests {
+    use super::*;
+
+    fn gab(kind: GaborKind, angle: f32) -> FieldGraph {
+        let mut g = FieldGraph::default();
+        g.nodes.insert(1, FieldNode::Gabor { kind, scale: 0.05, freq: 2.0, angle, spread: 0.0, seed: 1.0, speed: 1.0 });
+        g.out = Some(1);
+        g
+    }
+
+    /// With no spread the stripes run along the angle: the field changes
+    /// slowly along that direction and fast across it.
+    #[test]
+    fn the_stripes_follow_the_angle() {
+        for kind in GaborKind::ALL {
+            for deg in [0.0f32, 90.0, 45.0] {
+                let g = gab(kind, deg);
+                let a = deg.to_radians();
+                let (along, across) = ([-a.sin(), a.cos()], [a.cos(), a.sin()]);
+                let var = |dir: [f32; 2]| {
+                    let v: Vec<f32> = (0..200).map(|k| eval_cpu(&g, [0.4 + dir[0] * k as f32 * 0.001, 0.2 + dir[1] * k as f32 * 0.001], 0.0, 0.0, 1.0)).collect();
+                    v.windows(2).map(|w| (w[1] - w[0]).abs()).sum::<f32>()
+                };
+                assert!(var(across) > var(along) * 2.0, "{kind:?} {deg}: across {} along {}", var(across), var(along));
+            }
+        }
+    }
+
+    #[test]
+    fn phasor_has_an_even_contrast() {
+        let g = gab(GaborKind::Phasor, 20.0);
+        let v: Vec<f32> = (0..400).map(|k| eval_cpu(&g, [k as f32 * 0.0031, (k % 37) as f32 * 0.01], 0.0, 0.0, 1.0)).collect();
+        let (lo, hi) = v.iter().fold((1.0f32, 0.0f32), |(l, h), x| (l.min(*x), h.max(*x)));
+        assert!(lo < 0.02 && hi > 0.98, "phasor spans 0..1: {lo}..{hi}");
     }
 }

@@ -1151,3 +1151,34 @@ fn voronoi_modes_and_metrics_match_the_cpu() {
         }
     }
 }
+
+/// Gabor and phasor noise, with the angle steered by a field, on the GPU
+/// and the CPU.
+#[test]
+fn gabor_matches_the_cpu() {
+    use engine::field::GaborKind;
+    let Some(ctx) = ctx() else { return };
+    let mut comp = Compositor::new(ctx.device.clone(), ctx.queue.clone(), 4);
+    comp.ensure_output(W, H);
+    for kind in GaborKind::ALL {
+        let mut sub = FieldGraph::default();
+        sub.nodes.insert(1, FieldNode::Gabor { kind, scale: 0.05, freq: 1.5, angle: 10.0, spread: 0.2, seed: 3.0, speed: 1.0 });
+        sub.nodes.insert(2, FieldNode::Coord { kind: CoordKind::Angle, scale: 180.0 });
+        sub.edges.insert((1, 2), 2);
+        sub.out = Some(1);
+        let mut g = comp_of(sub.clone());
+        let Some(NodeKind::Noise(np)) = g.nodes.get_mut(&1) else { unreachable!() };
+        np.time = 5.0;
+        np.speed = 10.0;
+        let fr = np.frame(W as f32);
+        let img = render(&ctx, &mut comp, &g);
+        let (lo, hi, _) = stats(&img);
+        assert!(hi - lo > 0.5, "{kind:?}: flat");
+        for (x, y) in [(3usize, 5usize), (40, 17), (128, 64), (200, 100), (250, 120)] {
+            let p = [(x as f32 + 0.5) / W as f32, (y as f32 + 0.5) / W as f32];
+            let cpu = engine::field::eval_frame(&sub, p, 0.0, &fr, 1.0);
+            let gpu = img[y * W as usize + x];
+            assert!((cpu - gpu).abs() < 6e-3, "{kind:?} ({x},{y}): cpu {cpu} gpu {gpu}");
+        }
+    }
+}

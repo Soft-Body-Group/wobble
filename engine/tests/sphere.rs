@@ -188,6 +188,14 @@ fn cases() -> Vec<(&'static str, NoiseParams)> {
             ),
         ),
         ("shape", noise(vec![(1, shape)], vec![], 1)),
+        (
+            "gabor",
+            noise(
+                vec![(1, FieldNode::Gabor { kind: field::GaborKind::Gabor, scale: 0.03, freq: 1.5, angle: 30.0, spread: 0.3, seed: 2.0, speed: 1.0 })],
+                vec![],
+                1,
+            ),
+        ),
         ("coord", noise(vec![(1, FieldNode::Coord { kind: field::CoordKind::Y, scale: 1.0 })], vec![], 1)),
         (
             "xform",
@@ -287,7 +295,7 @@ fn the_gpu_field_is_the_cpus() {
 fn the_latlong_closes_at_the_seam_and_the_poles() {
     let Some(ctx) = ctx() else { return };
     let mut comp = comp(&ctx);
-    for (name, p) in cases().into_iter().filter(|(n, _)| !matches!(*n, "shape" | "coord")) {
+    for (name, p) in cases().into_iter().filter(|(n, _)| !matches!(*n, "shape" | "coord" | "gabor")) {
         let p = NoiseParams { time: 6.0, ..p };
         let img = latlong(&ctx, &mut comp, p);
         let at = |x: u32, y: u32| img[(y * W + x) as usize][0];
