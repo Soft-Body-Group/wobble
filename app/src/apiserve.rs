@@ -98,6 +98,11 @@ pub struct ApiServe {
 }
 
 impl ApiServe {
+    /// A `viewer_capture` / `pixel_sample` is waiting to settle.
+    pub fn capturing(&self) -> bool {
+        !self.captures.is_empty()
+    }
+
     /// Listen on `port`. A port already taken is logged and the app runs
     /// without the API rather than refusing to start.
     pub fn start(port: u16) -> Option<Self> {
@@ -804,8 +809,10 @@ impl Gfx {
         let mut waiting = Vec::new();
         for mut c in std::mem::take(&mut serve.captures) {
             c.passes += 1;
+            // A Particles catch-up still on its way is not the frame.
             let settled = c.passes >= SETTLE_PASSES
-                && self.shown_tick == self.seek_target.unwrap_or(self.timeline_pos);
+                && self.shown_tick == self.seek_target.unwrap_or(self.timeline_pos)
+                && self.comp.particles_pending().is_none();
             if settled || Instant::now() > c.deadline {
                 let r = match c.what {
                     What::Png(max) => self.api_capture(max, settled),

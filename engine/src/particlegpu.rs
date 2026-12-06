@@ -29,6 +29,8 @@ use crate::nodes::particles::{
     Compiled, CHARGE_BASE, EMIT_BASE, EMIT_VEC4S, FORCE_BASE, FORCE_VEC4S, RENDER_VEC4S, SIM_VEC4S,
 };
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 /// Bytes of checkpoints one node may keep.
 pub const CHECKPOINT_BUDGET: u64 = 512 << 20;
@@ -529,6 +531,28 @@ pub struct ParticleRaster {
     /// Premultiplied over, for a Render whose blend is Over.
     draw_over: wgpu::RenderPipeline,
     draw_layout: wgpu::BindGroupLayout,
+    /// TIMESTAMP_QUERY granted: a bounded catch-up measures its own steps.
+    timestamps: bool,
+}
+
+/// A bounded catch-up's GPU clock: the first and last sim pass of one
+/// encode stamped, resolved, and read back a frame later (mapped only in
+/// [`ParticleRaster::after_submit`], once the encoder has gone).
+struct SimClock {
+    query: wgpu::QuerySet,
+    resolve: wgpu::Buffer,
+    readback: wgpu::Buffer,
+    mapped: Arc<AtomicBool>,
+    state: ClockState,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ClockState {
+    Idle,
+    /// Stamped `steps` steps; waiting for the submit.
+    Resolved(u64),
+    /// Mapping, for that many steps.
+    Mapping(u64),
 }
 
 struct RenderSlot {
@@ -561,6 +585,14 @@ pub struct ParticleLayer {
     interval: i64,
     /// Steps run by the last encode, for tests.
     pub last_steps: u64,
+    /// A bounded catch-up in flight: (frames done, frames to go in all).
+    /// The texture keeps the last FINISHED picture meanwhile.
+    pub progress: Option<(u64, u64)>,
+    /// Where the catch-up in flight started.
+    run_from: Option<i64>,
+    /// GPU milliseconds a sim step costs, measured (or a first guess).
+    ms_per_step: f32,
+    clock: Option<SimClock>,
 }
 
 impl ParticleLayer {
@@ -682,7 +714,8 @@ impl ParticleRaster {
             cache: None,
         });
         let (draw, draw_over) = (pipe(add), pipe(over));
-        Self { reset, step, tick, sim_layout, draw, draw_over, draw_layout }
+        let timestamps = device.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+        Self { reset, step, tick, sim_layout, draw, draw_over, draw_layout, timestamps }
     }
 
     pub fn make_layer(&self, device: &wgpu::Device, w: u32, h: u32) -> ParticleLayer {
@@ -723,6 +756,64 @@ impl ParticleRaster {
             checkpoints: BTreeMap::new(),
             interval: CHECKPOINT_INTERVAL,
             last_steps: 0,
+            progress: None,
+            run_from: None,
+            ms_per_step: 0.0,
+            clock: self.timestamps.then(|| SimClock {
+                query: device.create_query_set(&wgpu::QuerySetDescriptor {
+                    label: Some("particles-clock"),
+                    ty: wgpu::QueryType::Timestamp,
+                    count: 2,
+                }),
+                resolve: device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("particles-clock-resolve"),
+                    size: 16,
+                    usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                    mapped_at_creation: false,
+                }),
+                readback: device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("particles-clock-readback"),
+                    size: 16,
+                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }),
+                mapped: Arc::new(AtomicBool::new(false)),
+                state: ClockState::Idle,
+            }),
+        }
+    }
+
+    /// After the encoder holding a stamped catch-up was submitted: start
+    /// reading its clock back.
+    pub fn after_submit(&self, layer: &mut ParticleLayer) {
+        let Some(c) = &mut layer.clock else { return };
+        if let ClockState::Resolved(n) = c.state {
+            let flag = c.mapped.clone();
+            c.readback.slice(..).map_async(wgpu::MapMode::Read, move |r| flag.store(r.is_ok(), Ordering::Release));
+            c.state = ClockState::Mapping(n);
+        }
+    }
+
+    /// A clock that has come back: fold its time per step into the
+    /// estimate.
+    fn read_clock(&self, queue: &wgpu::Queue, layer: &mut ParticleLayer) {
+        let Some(c) = &mut layer.clock else { return };
+        let ClockState::Mapping(n) = c.state else { return };
+        if !c.mapped.swap(false, Ordering::Acquire) {
+            return;
+        }
+        let ts: [u64; 2] = {
+            let data = c.readback.slice(..).get_mapped_range().expect("mapped");
+            bytemuck::pod_read_unaligned(&data[..16])
+        };
+        c.readback.unmap();
+        c.state = ClockState::Idle;
+        if ts[1] > ts[0] && n > 0 {
+            let ms = (ts[1] - ts[0]) as f64 * queue.get_timestamp_period() as f64 / 1e6;
+            let per = (ms / n as f64) as f32;
+            if per.is_finite() && per > 0.0 {
+                layer.ms_per_step = if layer.ms_per_step > 0.0 { layer.ms_per_step * 0.5 + per * 0.5 } else { per };
+            }
         }
     }
 
@@ -736,7 +827,16 @@ impl ParticleRaster {
         c: &Compiled,
         frame: i64,
     ) {
+        self.read_clock(queue, layer);
         if c.sim_hash != layer.sim_hash {
+            // A step costs about the same per slot whatever the edit: keep
+            // the measured cost, scaled to the new slot count (a first
+            // guess, about 2 ns a slot, until the clock has said).
+            layer.ms_per_step = if layer.ms_per_step > 0.0 && layer.slots > 0 {
+                layer.ms_per_step * c.slots as f32 / layer.slots as f32
+            } else {
+                c.slots as f32 * 2e-6
+            };
             queue.write_buffer(&layer.sim_buf, 0, bytemuck::cast_slice(&c.sim));
             if c.slots != layer.slots || layer.state.is_none() {
                 layer.slots = c.slots;
@@ -766,7 +866,10 @@ impl ParticleRaster {
             layer.checkpoints.clear();
             layer.interval = CHECKPOINT_INTERVAL;
             layer.at = None;
-            layer.drawn = None;
+            layer.run_from = None;
+            // (`drawn` survives: until the new sim catches up, the last
+            // finished picture stays on screen.)
+            layer.drawn = layer.drawn.map(|(f, _)| (f, u64::MAX));
         }
         // The look, with the layer's size filled in.
         let mut rs = c.renders.clone();
@@ -821,14 +924,26 @@ impl ParticleRaster {
 
     /// `n` frames of simulation in ONE compute pass: step, tick, step,
     /// tick… (dispatches in a pass run in order).
-    fn run(&self, encoder: &mut wgpu::CommandEncoder, layer: &ParticleLayer, groups: u32, n: u64) {
+    fn run(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        layer: &ParticleLayer,
+        groups: u32,
+        n: u64,
+        stamp: (bool, bool),
+    ) {
         let Some(bind) = &layer.sim_bind else { return };
         if n == 0 {
             return;
         }
+        let ts = layer.clock.as_ref().filter(|_| stamp.0 || stamp.1).map(|c| wgpu::ComputePassTimestampWrites {
+            query_set: &c.query,
+            beginning_of_pass_write_index: stamp.0.then_some(0),
+            end_of_pass_write_index: stamp.1.then_some(1),
+        });
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("particles-sim"),
-            timestamp_writes: None,
+            timestamp_writes: ts,
         });
         pass.set_bind_group(0, bind, &[]);
         for _ in 0..n {
@@ -864,9 +979,22 @@ impl ParticleRaster {
         layer.checkpoints.insert(f, ck);
     }
 
-    /// Bring the state to the frame asked for and draw it.
-    pub fn encode(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, layer: &mut ParticleLayer) {
+    /// Bring the state to the frame asked for and draw it. With a
+    /// `budget` (GPU ms, the interactive viewer) a long catch-up runs only
+    /// as many steps as fit and leaves the last finished picture up,
+    /// [`ParticleLayer::progress`] saying how far it got; the next encode
+    /// carries on. Without one (a Write, a bake, a capture) it runs to the
+    /// frame.
+    pub fn encode(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        layer: &mut ParticleLayer,
+        budget: Option<f32>,
+    ) {
         layer.last_steps = 0;
+        let allowed = budget.map_or(u64::MAX, |ms| ((ms / layer.ms_per_step.max(1e-4)).floor() as u64).max(1));
+        let stamp = budget.is_some() && layer.clock.as_ref().is_some_and(|c| c.state == ClockState::Idle);
         let groups = layer.slots.div_ceil(256).max(1);
         let t = layer.want;
         if layer.slots > 0 && layer.state.is_some() {
@@ -902,19 +1030,46 @@ impl ParticleRaster {
                 while (t - cur) / coarse > 32 {
                     coarse *= 2;
                 }
-                while cur < t {
-                    let next = layer.origin + ((cur - layer.origin).div_euclid(coarse) + 1) * coarse;
-                    let end = next.min(t);
-                    self.run(encoder, layer, groups, (end - cur) as u64);
-                    layer.last_steps += (end - cur) as u64;
-                    cur = end;
-                    if cur == next {
+                // This encode's share, laid out first so the clock knows
+                // which pass is the last.
+                let stop = t.min(cur.saturating_add(allowed.min(i64::MAX as u64) as i64));
+                let from = *layer.run_from.get_or_insert(cur);
+                let mut segs = Vec::new();
+                let mut c = cur;
+                while c < stop {
+                    let next = layer.origin + ((c - layer.origin).div_euclid(coarse) + 1) * coarse;
+                    let end = next.min(stop);
+                    segs.push((c, end, end == next));
+                    c = end;
+                }
+                let n = segs.len();
+                for (k, (a, b, ck)) in segs.into_iter().enumerate() {
+                    self.run(encoder, layer, groups, (b - a) as u64, (stamp && k == 0, stamp && k + 1 == n));
+                    layer.last_steps += (b - a) as u64;
+                    cur = b;
+                    if ck {
                         self.checkpoint(device, encoder, layer, cur);
                     }
                 }
-                layer.at = Some(t);
+                if stamp && n > 0 {
+                    if let Some(c) = &mut layer.clock {
+                        encoder.resolve_query_set(&c.query, 0..2, &c.resolve, 0);
+                        encoder.copy_buffer_to_buffer(&c.resolve, 0, &c.readback, 0, 16);
+                        c.state = ClockState::Resolved(layer.last_steps);
+                    }
+                }
+                layer.at = Some(cur);
+                if cur < t {
+                    // Not there yet: keep the finished picture, come back.
+                    let span = (t - from).max(1) as u64;
+                    layer.progress = Some(((cur - from).max(0) as u64, span));
+                    layer.dirty = true;
+                    return;
+                }
             }
         }
+        layer.progress = None;
+        layer.run_from = None;
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("particles-draw"),

@@ -320,6 +320,8 @@ pub struct Compositor {
     /// A Particles node's simulation and layer (`particlegpu`).
     particle_raster: crate::particlegpu::ParticleRaster,
     particle_layers: HashMap<crate::graph::NodeId, crate::particlegpu::ParticleLayer>,
+    /// GPU ms a Particles catch-up may take an encode (`None` = to the frame).
+    particle_budget: Option<f32>,
     /// A 2dini node's light and SDF effects (`geolight`), only while its
     /// look is on; the fused pass then samples the finished picture.
     geo_lit: crate::geolight::GeoLit,
@@ -724,6 +726,7 @@ impl Compositor {
             neon_layers: HashMap::new(),
             particle_raster,
             particle_layers: HashMap::new(),
+            particle_budget: None,
             geo_lit,
             geo_lit_layers: HashMap::new(),
             blender_layers: HashMap::new(),
@@ -1652,6 +1655,28 @@ impl Compositor {
         self.particle_layers.retain(|id, _| live.contains(id));
         if self.particle_layers.len() != before {
             self.frame_bgs = None;
+        }
+    }
+
+    /// Bound every Particles catch-up to about `ms` of GPU time an encode
+    /// (the interactive viewer), or `None` to run each to its frame (a
+    /// Write, a bake, a capture — the default).
+    pub fn set_particle_budget(&mut self, ms: Option<f32>) {
+        self.particle_budget = ms;
+    }
+
+    /// A bounded catch-up still on its way: (frames done, frames in all),
+    /// summed over the nodes still simulating. The viewer keeps redrawing
+    /// and shows it; what is on screen is the last finished picture.
+    pub fn particles_pending(&self) -> Option<(u64, u64)> {
+        self.particle_layers.values().filter_map(|l| l.progress).reduce(|a, b| (a.0 + b.0, a.1 + b.1))
+    }
+
+    /// Call after submitting an encoder that ran a bounded catch-up: its
+    /// clock starts reading back.
+    pub fn particles_after_submit(&mut self) {
+        for layer in self.particle_layers.values_mut() {
+            self.particle_raster.after_submit(layer);
         }
     }
 
@@ -2806,7 +2831,7 @@ impl Compositor {
             self.particle_layers.iter().filter(|(_, l)| l.dirty).map(|(id, _)| *id).collect();
         for id in dirty_particles {
             let layer = self.particle_layers.get_mut(&id).unwrap();
-            self.particle_raster.encode(&self.device, encoder, layer);
+            self.particle_raster.encode(&self.device, encoder, layer, self.particle_budget);
         }
         // Then their light and effects, as far as anything changed.
         for lit in self.geo_lit_layers.values_mut() {

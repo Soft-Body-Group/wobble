@@ -12479,7 +12479,8 @@ impl Gfx {
         let comp_idle = frame_set.is_none()
             && !graph_changed
             && !ready_edge
-            && self.render_bake.is_none();
+            && self.render_bake.is_none()
+            && self.comp.particles_pending().is_none();
 
         // --- encode frame ---
         let mut encoder = self
@@ -12550,7 +12551,12 @@ impl Gfx {
                     g,
                 );
             }
+            // A Particles re-simulation is spread over redraws here (the
+            // last finished picture stays up, a badge counts the frames);
+            // every other encode — Write, bake, capture — runs it through.
+            self.comp.set_particle_budget(self.particle_budget());
             let any = self.comp.encode_comp(&mut encoder, &self.timer);
+            self.comp.set_particle_budget(None);
             // The encode builds stage chains — on first sight, or when the
             // canvas changed (the proxy toggle) — and their uniform buffers
             // come up ZERO; the `write_params` above ran before they
@@ -12714,6 +12720,7 @@ impl Gfx {
         self.shot.after_submit();
         self.timer.after_submit();
         self.keyer.after_submit();
+        self.comp.particles_after_submit();
         for p in &mut self.luma_probes {
             if !p.mapped {
                 p.mapped = true;
@@ -16558,6 +16565,20 @@ impl Gfx {
         )
     }
 
+    /// GPU ms a Particles catch-up may take a redraw: bounded while you
+    /// work, so an edit far from the sim's start never freezes the app;
+    /// unbounded under a self-test and while a capture waits (it must see
+    /// the finished frame).
+    fn particle_budget(&self) -> Option<f32> {
+        // The catch-up's clock reads back through a map callback, which
+        // only a poll delivers (a comp with no footage polls nowhere else).
+        if self.comp.particles_pending().is_some() {
+            let _ = self.ctx.device.poll(wgpu::PollType::Poll);
+        }
+        let capturing = self.api.as_ref().is_some_and(|a| a.capturing());
+        (!self.testing && !capturing).then_some(8.0)
+    }
+
     /// A Transform just added from a menu under a SoftCrop takes the crop's
     /// centre as its pivot — the conform the panel's button does, done for
     /// you. A Transform with no crop upstream is left as it came.
@@ -17144,6 +17165,18 @@ impl Gfx {
         }
         self.last_viewer_center = Some(avail.center());
         self.viewer_rect = avail;
+        // A Particles re-simulation spread over redraws: keep them coming,
+        // and say what the (held) picture is waiting for.
+        if let Some((done, all)) = self.comp.particles_pending() {
+            ui.ctx().request_repaint();
+            ui.painter_at(avail).text(
+                avail.right_top() + egui::vec2(-10.0, 8.0),
+                egui::Align2::RIGHT_TOP,
+                format!("simulating {done}/{all}"),
+                egui::FontId::proportional(12.0),
+                theme::text(),
+            );
+        }
         // A Card / Blend 3D is a 3D view: the hands move the eye, and the
         // picture stays fitted (`view3dui`).
         let v3d = self.view3d_target();

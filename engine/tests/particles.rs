@@ -510,6 +510,57 @@ fn sprites_drawn_over_are_solid_and_never_add_up() {
     assert!(add.iter().any(|q| q[0] > 1.5), "the same dots added up burn past their colour");
 }
 
+/// A bounded catch-up (the interactive viewer's): a few steps an encode,
+/// the last finished picture held meanwhile with the progress reported,
+/// checkpoints laid as it goes, and the same pixels as a full catch-up
+/// once it lands. An edit mid-way starts it again.
+#[test]
+fn a_bounded_catch_up_holds_the_picture_and_lands_on_the_same_frame() {
+    let Some(ctx) = ctx() else { return };
+    let g = alone(fountain(W, H), W, H);
+    let mut full = Compositor::new(ctx.device.clone(), ctx.queue.clone(), 1);
+    let want = frame(&ctx, &mut full, &at(g.clone(), 200.0), W, H);
+    let early = frame(&ctx, &mut full, &at(g.clone(), 10.0), W, H);
+
+    let mut c = Compositor::new(ctx.device.clone(), ctx.queue.clone(), 1);
+    let first = frame(&ctx, &mut c, &at(g.clone(), 10.0), W, H);
+    assert_eq!(first, early);
+    // A budget far under one step: one step an encode.
+    c.set_particle_budget(Some(1e-6));
+    let held = frame(&ctx, &mut c, &at(g.clone(), 200.0), W, H);
+    assert_eq!(held, early, "the finished picture stays up");
+    assert_eq!(c.particles_pending(), Some((1, 190)));
+    let mut n = 1;
+    while c.particles_pending().is_some() {
+        let px = frame(&ctx, &mut c, &at(g.clone(), 200.0), W, H);
+        n += 1;
+        if c.particles_pending().is_some() {
+            assert_eq!(px, early, "still the old picture at {n}");
+        } else {
+            assert_eq!(px, want, "landed on the same frame");
+        }
+        assert!(n < 400, "never landed");
+    }
+    assert_eq!(n, 190, "one step an encode");
+    let (_, _, cks) = c.particle_layer_state(1).unwrap();
+    assert!(cks.contains(&192) || cks.contains(&128), "partial runs lay checkpoints: {cks:?}");
+    // An edit mid-way restarts the catch-up from the origin.
+    let mut g2 = g.clone();
+    if let Some(NodeKind::Particles(p)) = g2.nodes.get_mut(&1) {
+        for n in p.graph.nodes.values_mut() {
+            if let PNode::Emit(e) = n {
+                e.speed += 1.0;
+            }
+        }
+    }
+    frame(&ctx, &mut c, &at(g2.clone(), 200.0), W, H);
+    assert_eq!(c.particles_pending(), Some((1, 200)));
+    // Without a budget it runs to the frame in one encode.
+    c.set_particle_budget(None);
+    frame(&ctx, &mut c, &at(g2, 200.0), W, H);
+    assert_eq!(c.particles_pending(), None);
+}
+
 /// Every preset at frame 90 of a 1920x1080 canvas, for a look.
 #[test]
 #[ignore]

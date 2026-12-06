@@ -1139,6 +1139,18 @@ README has the user story. What must stay true:
   thousand frames past `start`. `ParticleRaster::run` alternates step and
   tick inside one pass; the pass breaks only for a checkpoint copy, and a
   long catch-up checkpoints coarsely (at most ~32 breaks).
+- **The viewer's catch-up is BOUNDED; everything else runs it through.**
+  `redraw` sets `Compositor::set_particle_budget(Some(8 ms))` around its
+  one `encode_comp` and back to `None`, so a Write, a bake, a capture, a
+  motion-blur sample or a test runs to the frame. Bounded, `encode` runs
+  `budget / ms_per_step` steps (measured by a timestamp pair on the first
+  and last sim pass, mapped in `particles_after_submit`, read in `set` —
+  the map needs a POLL, which `particle_budget()` does while pending),
+  holds the last FINISHED picture (no draw pass), reports
+  `particles_pending()` (the viewer's "simulating N/M" badge, and
+  `comp_idle` stays false so redraws keep coming), and lays checkpoints
+  as it goes. A capture is settled only with nothing pending, and while
+  one waits the budget is off.
 - **Checkpoints thin, never truncate.** Every `interval` (8) frames from
   the origin, under `CHECKPOINT_BUDGET` per node; over budget the interval
   doubles and odd checkpoints go. A node too big for one checkpoint still

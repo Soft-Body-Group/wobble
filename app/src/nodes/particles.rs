@@ -123,6 +123,11 @@ pub fn panel(ui: &mut egui::Ui, rcx: &mut RowCtx, p: &mut ParticlesParams) -> Op
     });
     row!("start", p.start, 0.0, 2000.0, "start");
     row!("preroll", p.preroll, 0.0, 1000.0, "preroll");
+    // What an emitter or force edit costs here: the sim replays from its
+    // origin (or the nearest checkpoint) up to the playhead.
+    let origin = p.start.floor() as i64 - p.preroll.max(0.0).floor() as i64;
+    let replay = (rcx.t as i64 - origin).max(0);
+    ui.weak(format!("edits replay {replay} frame{} (start - preroll to the playhead)", if replay == 1 { "" } else { "s" }));
     row!("substeps", p.substeps, 1.0, 8.0, "substeps");
     row!("quality", p.quality, 0.1, 8.0, "quality");
     row!("seed", p.seed, 0.0, 100.0, "seed");
