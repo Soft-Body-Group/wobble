@@ -1867,6 +1867,19 @@ pub fn input_tip(kind: &NodeKind, i: usize) -> String {
     }
 }
 
+/// The word the graph draws beside input `i`'s socket when its "labels"
+/// toggle is on: the input's name cut before any parenthetical, which is
+/// the hover tip's business ("foreground (over)" reads "foreground").
+/// Every node, every input — "image" included, so a node's inputs are
+/// never a guess; the toggle is the answer to clutter, not omission.
+pub fn graph_input_label(kind: &NodeKind, i: usize) -> String {
+    let full = kind.input_label(i);
+    match full.find(" (") {
+        Some(k) => full[..k].to_string(),
+        None => full,
+    }
+}
+
 /// The big dot's "which input?" list: `src`'s output `out` is waiting to
 /// land in one of `options` on `dst`.
 #[derive(Clone, Debug, PartialEq)]
@@ -3265,6 +3278,10 @@ pub struct NodeEditor {
     /// SET (a Read, an override, a retime, a merge that widens it) than
     /// where it is merely carried. The app keeps it in prefs.
     pub show_ranges: bool,
+    /// Every input socket wears its name (the bar's "labels", shift+L),
+    /// angled up off the nodule in the socket's colour. The app keeps it
+    /// in prefs; on by default.
+    pub show_input_labels: bool,
     /// The range tags drawn this frame: (source node, range). For suites.
     pub shown_range_tags: Vec<(u64, (u64, u64))>,
     /// Horseshoe-arc edits from this frame: (node, input, new value). The
@@ -3883,6 +3900,7 @@ impl Default for NodeEditor {
             wire_range_src: Default::default(),
             script_range: (0, 99),
             show_ranges: false,
+            show_input_labels: true,
             shown_range_tags: Vec::new(),
             gain_edits: Vec::new(),
             shuffle_edits: Vec::new(),
@@ -8001,6 +8019,10 @@ impl NodeEditor {
             if over && fire(ui, Act::GraphRanges) {
                 self.show_ranges = !self.show_ranges;
             }
+            // shift+L: every input's name beside its socket, or none.
+            if over && fire(ui, Act::GraphInputLabels) {
+                self.show_input_labels = !self.show_input_labels;
+            }
             if over && fire(ui, Act::GraphTv) {
                 let reads: Vec<u64> = selection
                     .iter()
@@ -10890,13 +10912,10 @@ impl NodeEditor {
                     }
                     _ => n.kind.input_tag(i),
                 };
-                // Only names that SAY something: "image" on every node in
-                // the comp is a label that costs attention and gives none.
-                let name = match n.kind.input_name(i) {
-                    _ if !n.kind.labels_inputs() => None,
-                    "image" | "input" => None,
-                    other => Some(other),
-                };
+                // Every input names itself (`graph_input_label`) unless the
+                // graph's "labels" toggle (shift+L) has them off.
+                let name_s = self.show_input_labels.then(|| graph_input_label(&n.kind, i));
+                let name = name_s.as_deref();
                 stalk(
                     tip(&tips, *id, i, rest_of(graph, &mask_dirs, *id, i, np, sz)),
                     sd,
@@ -14715,33 +14734,19 @@ mod catalog_tests {
         }
     }
 
-    /// Socket labels earn their place or stay off. A field node's sockets
-    /// are its PARAMETERS — which is which is the whole question when seven
-    /// of them fan out of one node — while "image" on every node in a comp
-    /// is a label that costs attention and gives nothing back.
+    /// Every input of every node is labelled in the graph, cut to its
+    /// first words: the parenthetical is the hover tip's.
     #[test]
-    fn only_sockets_that_say_something_are_labelled() {
+    fn every_input_is_labelled_short() {
         use engine::field::FieldNode;
-        // The rule the editor draws by.
-        let shown = |k: &NodeKind, i: usize| match k.input_name(i) {
-            _ if !k.labels_inputs() => None,
-            "image" | "input" => None,
-            other => Some(other),
-        };
-        // A field fBm names all seven, in socket order: nothing about the
-        // shape of a nodule says which one is lacunarity.
         let fbm = NodeKind::Field(FieldNode::default());
-        assert_eq!(shown(&fbm, 0), Some("scale x"));
-        assert_eq!(shown(&fbm, 4), Some("lacunarity"));
-        assert_eq!(shown(&fbm, 6), Some("seed"));
-        // A Blend says it with + and −, and a Defocus with Z and B: a word
-        // beside those would be a second label for the same fact.
-        assert_eq!(shown(&NodeKind::blend(), 1), None);
-        assert_eq!(shown(&NodeKind::Defocus(Default::default()), 2), None);
-        // And a plain image input never had anything to say.
-        assert_eq!(shown(&NodeKind::Blur(Default::default()), 0), None);
-        // The names themselves stay available for tooltips and panels even
-        // where the graph does not draw them.
+        assert_eq!(graph_input_label(&fbm, 0), "scale x");
+        assert_eq!(graph_input_label(&fbm, 4), "lacunarity");
+        assert_eq!(graph_input_label(&NodeKind::blend(), 0), "foreground");
+        assert_eq!(graph_input_label(&NodeKind::blend(), 1), "background");
+        assert_eq!(graph_input_label(&NodeKind::Defocus(Default::default()), 2), "depth");
+        assert_eq!(graph_input_label(&NodeKind::Blur(Default::default()), 0), "image");
+        // The full name stays for tooltips and panels.
         assert_eq!(NodeKind::blend().input_name(1), "background (under)");
     }
 

@@ -7775,25 +7775,6 @@ impl NodeKind {
         }
     }
 
-    /// Whether the sockets are worth spelling out beside the node.
-    ///
-    /// Off almost everywhere on purpose. A Blend's `+` and `−` already say
-    /// which is which, and a Defocus's `Z` and `B` are glyphs drawn ON the
-    /// nodule — a word beside them would be a second label for the same
-    /// fact. It earns its place where the sockets are PARAMETERS and there
-    /// are more of them than a glyph each could carry: a field fBm fans out
-    /// seven, and nothing about their shape says which one is lacunarity.
-    pub fn labels_inputs(&self) -> bool {
-        matches!(
-            self,
-            NodeKind::Field(_)
-                | NodeKind::GeoNode(_)
-                | NodeKind::SdfNode(_)
-                | NodeKind::ParticleNode(_)
-                | NodeKind::GenAiStep(_)
-        )
-    }
-
     /// A routing dot on a wire of `kind`. The ONE place that knows how a
     /// pipe maps onto a dot's flags, so a new pipe is an arm here rather
     /// than another bool at every site that cuts one.

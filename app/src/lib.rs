@@ -370,6 +370,10 @@ struct Prefs {
     /// noodle's first–last frame drawn on it.
     #[serde(default)]
     graph_ranges: Option<bool>,
+    /// Every input socket's name drawn beside it in the graph (its bar's
+    /// "labels", shift+L). On when unset.
+    #[serde(default)]
+    graph_input_labels: Option<bool>,
     /// How much the graph's springs wobble (its bar's "wobble" slider):
     /// 1 as designed, 0 rigid.
     #[serde(default)]
@@ -15349,6 +15353,13 @@ impl Gfx {
                         self.prefs.graph_ranges = Some(self.node_editor.show_ranges);
                         save_prefs(&self.prefs);
                     }
+                    // shift+L likewise for the input labels.
+                    if self.node_editor.show_input_labels
+                        != self.prefs.graph_input_labels.unwrap_or(true)
+                    {
+                        self.prefs.graph_input_labels = Some(self.node_editor.show_input_labels);
+                        save_prefs(&self.prefs);
+                    }
                     if read_removed {
                         self.playback_dirty = true;
                     }
@@ -16728,6 +16739,18 @@ impl Gfx {
                 .clicked()
             {
                 self.prefs.graph_ranges = Some(!ranges_on);
+                save_prefs(&self.prefs);
+            }
+            let labels_on = self.prefs.graph_input_labels.unwrap_or(true);
+            if ui
+                .selectable_label(labels_on, egui::RichText::new("labels").small())
+                .on_hover_text(format!(
+                    "every input socket wears its name, in its colour ({})",
+                    keymap::label(ui.ctx(), keymap::Act::GraphInputLabels)
+                ))
+                .clicked()
+            {
+                self.prefs.graph_input_labels = Some(!labels_on);
                 save_prefs(&self.prefs);
             }
             let links = self.prefs.show_patch_links.unwrap_or(false);
@@ -19406,6 +19429,8 @@ impl Gfx {
                 editor::set_boring(boring);
                 self.node_editor.ortho_wires = self.prefs.graph_ortho.unwrap_or(false) && !boring;
                 self.node_editor.show_ranges = self.prefs.graph_ranges.unwrap_or(false);
+                self.node_editor.show_input_labels =
+                    self.prefs.graph_input_labels.unwrap_or(true);
                 self.node_editor.wobble =
                     self.prefs.graph_wobble.unwrap_or(1.0).clamp(0.0, editor::WOBBLE_MAX);
                 self.feed_tvs();

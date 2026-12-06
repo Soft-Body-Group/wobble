@@ -271,6 +271,7 @@ pub enum Act {
     GraphSwapInputs,
     GraphTidy,
     GraphRanges,
+    GraphInputLabels,
     GraphDot,
     GraphSlide,
     GraphGroup,
@@ -980,6 +981,15 @@ pub const DEFS: &[Def] = &[
         "range view: every noodle's first–last frame",
         Scope::Graph,
         Binding::shift(Key::R),
+        Exact,
+    ),
+    // L for labels.
+    def(
+        Act::GraphInputLabels,
+        "graph.input_labels",
+        "input labels: every socket's name beside it, or none",
+        Scope::Graph,
+        Binding::shift(Key::L),
         Exact,
     ),
     // Held: the click (or drag) on the wire is the gesture.
