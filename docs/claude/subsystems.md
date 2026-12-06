@@ -1179,6 +1179,26 @@ README has the user story. What must stay true:
   toggling it is not a re-sim).
 - `p1.z` is two things: below 0.5 = flows against the field, and its
   fractional double is the line's own random (`RenderParams::vary`).
+- **Units are the node's format pixels and frames**, everywhere: px, px a
+  frame (speed), px a frame a frame (forces), frames (life, ages, burst
+  times). The sim never sees proxy.
+- **Force codes are `ForceKind` discriminants; append, never reorder**
+  (Kill = 6, Attractor = 7). Attractor: `scale` is the soft core,
+  accel = strength * core² / (r² + core²), `radius` the reach.
+- **Kill shapes ride the Kill record's spare lanes**: shape code in
+  `b+3.w`, box size / age in `b+2.xy`; a Frame kill packs the owner's
+  `size` as a box centred on the format (so a format change re-sims only
+  a graph with a Frame kill) and kills OUTSIDE unless inverted.
+- **A burst is still a function of the frame.** `b+5 = (seed, burst
+  count, first frame, every)`; the cap is one block of `count` slots per
+  burst that can still be alive (`ceil(life max / every)`), burst `k`
+  takes block `k mod blocks`, and its index is the generation hash.
+- **Render uniform** (`RENDER_VEC4S` = 17): 6 of look, 8 ramp stops
+  `(t, rgb x light)` sorted on the CPU with the count in `v[5].w`,
+  `v[14]` size over life, `v[15]` brightness over life, `v[16]` = (sprite,
+  over, opacity). Over is a second pipeline (One, OneMinusSrcAlpha) picked
+  per Render; its `light` is plain brightness (no `0.02 / quality`) and
+  the fade becomes coverage. Over is NOT depth-sorted (slot order).
 - Inner numbers are NOT channels in v1 (a dive drops inner curves, like
   SDF's). The owner's are `particles.<name>`.
 - `PARTICLES_DUMP=<dir> cargo test --release -p engine --test particles

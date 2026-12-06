@@ -345,9 +345,16 @@ fn emit_panel(ui: &mut egui::Ui, rcx: &mut RowCtx, node: u64, e: &mut EmitParams
     row!("spot size", e.spot_size, 0.0, 0.5);
     row!("clump", e.clump, 0.0, 1.0);
     row!("seed", e.seed, 0.0, 100.0);
-    ui.weak("rate is particles a frame, life and speed in frames and px a frame;");
-    ui.weak("normal 1 launches out of the shape · spots gather births into hot");
-    ui.weak("spots along it, clump is the share they take");
+    ui.weak("every number is pixels of the node's format and frames: rate is");
+    ui.weak("particles a frame, life frames, speed px a frame");
+    ui.weak("angle turns a line or box shape (0 = flat, 90 = upright); direction");
+    ui.weak("and spread aim the launch (0 = right, 90 = up; spread is the cone)");
+    ui.weak("normal: 0 launches along direction, 1 straight out of the shape (out");
+    ui.weak("of a ring or disc, up off a line or box), between leans one way");
+    ui.weak("spots: births gather into this many hot spots along the shape (0 =");
+    ui.weak("spread evenly) · spot size: how wide each one is, as a share of the");
+    ui.weak("shape · clump: the share of births that go to the spots (1 = all,");
+    ui.weak("0.5 = half; the rest stay even)");
 }
 
 fn render_panel(ui: &mut egui::Ui, rcx: &mut RowCtx, r: &mut RenderParams, working: Colorspace) {

@@ -965,17 +965,31 @@ the wires inside:
   or a box, at a rate (particles a frame), with a life in frames, a
   launch speed, a direction and spread, and an optional push along the
   shape's outward normal. **Spots** gather births into hot spots along
-  the shape.
+  the shape. Switch it to **burst** and a whole count of particles is
+  born on one frame (so many frames after the node's start), once or
+  again every so many frames; each burst is scattered differently.
 - A **Force** acts on every stream that flows through it. The forces are
   **Gravity**, **Radial** (push or pull about a centre, fading to a
   radius), **Vortex**, **Drag**, **Turbulence** (curl noise: swirls that
-  neither gather nor spread), **Field Lines** and **Kill** (a circle that
-  removes what enters it, or what leaves it). Forces in a chain apply in
-  order, so Gravity then Drag runs gravity first.
+  neither gather nor spread), **Field Lines**, **Attractor** (point
+  gravity: full strength inside a soft core, weakening as 1/distance²
+  beyond it, so particles fall in and swing round) and **Kill**, which
+  removes particles inside a circle or a box (or outside it), once they
+  leave the node's format, or once they reach an age. Forces in a chain
+  apply in order, so Gravity then Drag runs gravity first.
 - **Merge** joins two streams, so the forces after it act on both.
-- **Render** draws the streams that reach it as streaks of light: length
-  plus stretch times speed, a width, a colour that runs from birth to
-  death, and fades in and out. Every Render adds into the same layer.
+- **Render** draws the streams that reach it as streaks of light (length
+  plus stretch times speed, and a width) or as round soft dots. The
+  colour runs from birth to death, or along a ramp of up to 8 stops, and
+  size and brightness can change over the life too (keyed at birth, a
+  third, two thirds and death). Particles fade in and out. A Render adds
+  its light by default; set it to **over** and its particles are solid
+  (premultiplied over, at an opacity), drawn in slot order — not sorted
+  by depth. Every Render draws into the same layer.
+
+**Units.** Every particle number is in pixels of the node's format and in
+frames: positions and sizes in px, speed in px a frame, forces in px a
+frame a frame, life and ages in frames.
 
 **Field Lines** places ± pole pairs just under a ring. With follow at 1
 it locks each particle's velocity onto its field line. Particles arch
