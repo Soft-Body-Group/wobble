@@ -3376,6 +3376,9 @@ pub struct NodeEditor {
     /// The comp's format, set by the app each frame: what a pasted
     /// script's tracker pixels are divided by when the paste does not say.
     pub paste_format: [f32; 2],
+    /// Where a picture pasted off the system clipboard is written as a PNG
+    /// (`clipimage::paste_dir`), set by the app each frame.
+    pub paste_dir: std::path::PathBuf,
     /// Copies also go to the SYSTEM clipboard. Off under test, so a suite
     /// never clobbers what the user has on theirs.
     pub system_clipboard: bool,
@@ -3970,6 +3973,7 @@ impl Default for NodeEditor {
             open_external: None,
             pasted: false,
             paste_format: [1920.0, 1080.0],
+            paste_dir: crate::clipimage::paste_dir(None),
             system_clipboard: true,
             lit_inputs: Vec::new(),
             clip: None,
@@ -7958,6 +7962,7 @@ impl NodeEditor {
                         .then(|| self.clip.clone())
                         .flatten()
                 });
+                let mut made = false;
                 if let (Some(text), Some(p)) = (paste, pointer) {
                     let at = view.to_graph(p);
                     // A node clip first; else footage named by paths or a
@@ -7972,6 +7977,28 @@ impl NodeEditor {
                         *selection = ids;
                         self.sel_port = None;
                         self.pasted = true;
+                        made = true;
+                    }
+                }
+                // ⌘V with a PICTURE on the clipboard (and no text that made
+                // nodes): it becomes a PNG on disk and a Load of it. egui
+                // never hears that chord (no text, no Paste event), so the
+                // window's raw keys report it (`clipimage`).
+                let chord = crate::clipimage::take_paste_chord();
+                if let (true, false, true, Some(p)) = (chord, made, self.system_clipboard, pointer) {
+                    match crate::clipimage::paste_image(&self.paste_dir) {
+                        Ok(Some(path)) => {
+                            let at = view.to_graph(p);
+                            let text = path.to_string_lossy().into_owned();
+                            if let Some(ids) = crate::pathpaste::paste_loads(graph, &text, at, next_read_slot) {
+                                *selection = ids;
+                                self.sel_port = None;
+                                self.pasted = true;
+                            }
+                            crate::clipimage::note(format!("pasted picture saved as {}", path.display()));
+                        }
+                        Ok(None) => {}
+                        Err(e) => crate::clipimage::note(format!("paste picture: {e}")),
                     }
                 }
             }

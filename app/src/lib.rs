@@ -76,6 +76,7 @@ mod dockui;
 mod webdock;
 mod numfield;
 mod pathpaste;
+mod clipimage;
 mod scriptpaste;
 mod shaderui;
 mod sdfui;
@@ -5084,6 +5085,10 @@ impl ApplicationHandler for App {
             WindowEvent::Touch(t) => pen::note_touch(t),
             _ => {}
         }
+        // The paste chord, seen here because egui-winit sends no Paste event
+        // when the clipboard holds a picture and no text (`clipimage`).
+        #[cfg(not(target_arch = "wasm32"))]
+        clipimage::note_event(&event);
 
         // Detach requests are raised by the UI and serviced here, where the
         // event loop (needed to create a window) is in reach.
@@ -14511,6 +14516,18 @@ impl Gfx {
         Ok((w, h, rgba))
     }
 
+    /// The viewer's displayed picture onto the system clipboard (`clipimage`).
+    fn copy_viewer_picture(&self) {
+        let r = self
+            .read_output_rgba8()
+            .map_err(|e| format!("{e:#}"))
+            .and_then(|(w, h, rgba)| clipimage::copy_rgba(w, h, rgba).map(|_| (w, h)));
+        match r {
+            Ok((w, h)) => clipimage::note(format!("copied the viewer picture ({w}\u{d7}{h})")),
+            Err(e) => clipimage::note(format!("copy picture: {e}")),
+        }
+    }
+
     fn dump_output_png(&self, path: &std::path::Path) -> anyhow::Result<()> {
         let (w, h, rgba) = self.read_output_rgba8()?;
         let file = std::fs::File::create(path)?;
@@ -14885,6 +14902,21 @@ impl Gfx {
                 } else {
                     ViewerMode::FullNodes
                 };
+            }
+            // ⌘C / ctrl+C over the viewer: the displayed picture (view
+            // transform, channel and alpha views applied, the output's own
+            // resolution) onto the system clipboard. Arrives as egui's Copy
+            // event, never a key press. The FullNodes overlay is the graph's
+            // (it copies nodes); a focused text field keeps its own copy.
+            let copy_ev = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)));
+            if copy_ev
+                && self.node_editor.system_clipboard
+                && !ctx.egui_wants_keyboard_input()
+                && (self.viewer_mode == ViewerMode::Full
+                    || (self.viewer_mode == ViewerMode::Normal
+                        && ptr.is_some_and(|p| self.viewer_rect.contains(p))))
+            {
+                self.copy_viewer_picture();
             }
             if ak {
                 let over_viewer = matches!(self.viewer_mode, ViewerMode::Full | ViewerMode::FullNodes)
@@ -15344,6 +15376,7 @@ impl Gfx {
                     self.node_editor.busy_nodes = self.genai_busy();
                     self.node_editor.eval_tick = self.eval_tick();
                     self.node_editor.paste_format = self.paste_format();
+                    self.node_editor.paste_dir = clipimage::paste_dir(self.current_setup.as_deref());
                 self.node_editor.in_noise =
                     self.dive.last().is_some_and(|d| d.kind == DiveKind::Noise);
                 self.node_editor.in_geo =
@@ -15584,6 +15617,8 @@ impl Gfx {
                 (key_of(Act::ViewGreen), "viewer: show green channel"),
                 (key_of(Act::ViewBlue), "viewer: show blue channel"),
                 (key_of(Act::PixelReadout), "viewer: pixel readout under the pointer"),
+                ("cmd/ctrl+C (viewer)".into(), "copy the displayed picture to the clipboard"),
+                ("cmd/ctrl+V (graph)".into(), "paste a clipboard picture as a PNG + Load"),
                 (format!("hold {}", key_of(Act::ViewerPie)), "viewer: pie (frame, 1:1, 1/2, r/g/b, rgb)"),
                 (key_of(Act::PinSample), "hold the current sample for comparison"),
                 (key_of(Act::PlayPause), "play / pause"),
@@ -17166,6 +17201,17 @@ impl Gfx {
         }
         self.last_viewer_center = Some(avail.center());
         self.viewer_rect = avail;
+        // What a clipboard copy / paste just did (`clipimage`), for a moment.
+        if let Some(msg) = clipimage::current_note() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+            ui.painter_at(avail).text(
+                avail.left_top() + egui::vec2(10.0, 8.0),
+                egui::Align2::LEFT_TOP,
+                msg,
+                egui::FontId::proportional(12.0),
+                theme::text(),
+            );
+        }
         // A Particles re-simulation spread over redraws: keep them coming,
         // and say what the (held) picture is waiting for.
         if let Some((done, all)) = self.comp.particles_pending() {
@@ -19503,6 +19549,7 @@ impl Gfx {
                 self.node_editor.cost_flow = self.cost_flow.clone();
                 self.node_editor.busy_nodes = self.genai_busy();
                 self.node_editor.paste_format = self.paste_format();
+                self.node_editor.paste_dir = clipimage::paste_dir(self.current_setup.as_deref());
                 self.node_editor.eval_tick = self.eval_tick();
                 self.node_editor.in_noise =
                     self.dive.last().is_some_and(|d| d.kind == DiveKind::Noise);
