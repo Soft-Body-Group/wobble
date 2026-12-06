@@ -29,6 +29,10 @@
 //!
 //! Both values stop at `floor` (a size is never negative); moving both, the
 //! pair stops when its lower half gets there, so the offset is never eaten.
+//!
+//! With `PairSpec::ratio` (a scale) a plain drag multiplies both by the
+//! factor that moves the grabbed half, so 2:1 stays 2:1; G and S are the
+//! same. A scale's floor is `f32::NEG_INFINITY`: below zero it flips.
 
 use egui::{pos2, vec2, Color32, Id, Key, Rect, Sense, Stroke, Ui};
 
@@ -127,9 +131,29 @@ pub struct PairSpec {
     /// The track's span (soft: values may sit outside it).
     pub lo: f32,
     pub hi: f32,
-    /// Neither value goes below this.
+    /// Neither value goes below this (`f32::NEG_INFINITY`: no floor, a
+    /// scale that flips).
     pub floor: f32,
     pub decimals: usize,
+    /// A plain drag scales both by ONE factor (the grabbed half's) instead
+    /// of adding the same amount to each: a 2:1 scale stays 2:1. G and S
+    /// are unchanged.
+    pub ratio: bool,
+}
+
+/// [`apply`] for a widget: with `spec.ratio` a plain drag multiplies both
+/// by what takes the grabbed `half` from where it is by `d`. A half at
+/// (about) zero has no ratio to keep, so it moves both by `d` instead.
+pub fn apply_spec(v: [f32; 2], mode: Mode, half: usize, d: f32, spec: &PairSpec) -> [f32; 2] {
+    let h = half.min(1);
+    if spec.ratio && mode == Mode::Both && v[h].abs() > 1e-4 {
+        let f = (v[h] + d) / v[h];
+        let o = [v[0] * f, v[1] * f];
+        if o.iter().all(|x| *x >= spec.floor) {
+            return o;
+        }
+    }
+    apply(v, mode, d, spec.floor)
 }
 
 /// What the caller needs back. (`changed` and `mode` are for callers that
@@ -240,12 +264,12 @@ pub fn show(
                 let p = tr.interact_pointer_pos().unwrap_or(trect.center());
                 let hx = pos_of(v[half]);
                 if rate.is_none() && mode != Mode::Spread && (p.x - hx).abs() > KNOB_R + 2.0 {
-                    *v = apply(*v, mode, val_of(p.x) - v[half], spec.floor);
+                    *v = apply_spec(*v, mode, half, val_of(p.x) - v[half], &spec);
                 }
             } else {
                 let d = tr.drag_delta().x * per_px;
                 if d != 0.0 {
-                    *v = apply(*v, mode, d, spec.floor);
+                    *v = apply_spec(*v, mode, half, d, &spec);
                 }
             }
         }
@@ -261,9 +285,14 @@ pub fn show(
         );
         let mut val = v[i];
         let was = val;
-        let r = ui.add_enabled_ui(live, |ui| {
-            ui.put(
-                frect,
+        // A child ui exactly over the field: `add_enabled_ui` would start
+        // it at the cursor and push the row a gap wider per field.
+        let r = ui.scope_builder(egui::UiBuilder::new().max_rect(frect), |ui| {
+            if !live {
+                ui.disable();
+            }
+            ui.add_sized(
+                frect.size(),
                 egui::DragValue::new(&mut val)
                     .update_while_editing(false)
                     .speed(per_px as f64)
@@ -278,7 +307,7 @@ pub fn show(
                 } else {
                     let m = self::mode(ui, i);
                     mode = m;
-                    *v = apply(*v, m, val - was, spec.floor);
+                    *v = apply_spec(*v, m, i, val - was, &spec);
                 }
             } else {
                 // Typed: exactly this value, this axis alone.
@@ -445,6 +474,17 @@ mod tests {
     fn below_the_floor_may_rise_but_not_fall() {
         assert_eq!(apply([-2.0, 5.0], Mode::Both, -1.0, 0.0), [-2.0, 5.0]);
         assert_eq!(apply([-2.0, 5.0], Mode::Both, 1.0, 0.0), [-1.0, 6.0]);
+    }
+
+    #[test]
+    fn ratio_keeps_the_proportion_and_flips() {
+        let spec = PairSpec { lo: 0.0, hi: 4.0, floor: f32::NEG_INFINITY, decimals: 3, ratio: true };
+        assert_eq!(apply_spec([2.0, 1.0], Mode::Both, 1, 1.0, &spec), [4.0, 2.0]);
+        assert_eq!(apply_spec([2.0, 1.0], Mode::Both, 0, -4.0, &spec), [-2.0, -1.0]);
+        // At zero there is no ratio: both move together.
+        assert_eq!(apply_spec([0.0, 0.0], Mode::Both, 0, 0.5, &spec), [0.5, 0.5]);
+        // G and S do not care.
+        assert_eq!(apply_spec([2.0, 1.0], Mode::One(1), 1, 1.0, &spec), [2.0, 2.0]);
     }
 
     #[test]

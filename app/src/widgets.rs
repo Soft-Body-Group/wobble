@@ -1193,13 +1193,72 @@ pub fn size_rows(
     (lo, hi): (f32, f32),
     chans: [Channel; 2],
 ) -> Option<HudSlider> {
-    let label = "size";
+    size_pair(ui, cx, "size", x, y, xy, (lo, hi), chans)
+}
+
+/// [`size_rows`] under another label (a Lightwrap's "bg blur").
+#[allow(clippy::too_many_arguments)]
+pub fn size_pair(
+    ui: &mut egui::Ui,
+    cx: &mut RowCtx,
+    label: &str,
+    x: &mut f32,
+    y: &mut f32,
+    xy: &mut bool,
+    (lo, hi): (f32, f32),
+    chans: [Channel; 2],
+) -> Option<HudSlider> {
+    let pair = Pair { label, range: (lo.min(0.0), hi), floor: 0.0, ratio: false };
+    pair_core(ui, cx, pair, x, y, Some(xy), chans)
+}
+
+/// Two INDEPENDENT channels that are one idea with two axes (a scale x/y)
+/// as ONE [`crate::pairslider`] row: the same gesture as [`size_rows`]
+/// with no `xy` flag — y is always its own value. `floor` is how low
+/// either goes (`f32::NEG_INFINITY` for a scale, which flips below 0);
+/// `ratio` makes a plain drag scale both by one factor (a 2:1 scale stays
+/// 2:1) instead of adding the same amount to each.
+#[allow(clippy::too_many_arguments)]
+pub fn pair_row(
+    ui: &mut egui::Ui,
+    cx: &mut RowCtx,
+    label: &str,
+    x: &mut f32,
+    y: &mut f32,
+    range: (f32, f32),
+    floor: f32,
+    ratio: bool,
+    chans: [Channel; 2],
+) -> Option<HudSlider> {
+    pair_core(ui, cx, Pair { label, range, floor, ratio }, x, y, None, chans)
+}
+
+struct Pair<'a> {
+    label: &'a str,
+    range: (f32, f32),
+    floor: f32,
+    ratio: bool,
+}
+
+fn pair_core(
+    ui: &mut egui::Ui,
+    cx: &mut RowCtx,
+    pair: Pair,
+    x: &mut f32,
+    y: &mut f32,
+    mut xy: Option<&mut bool>,
+    chans: [Channel; 2],
+) -> Option<HudSlider> {
+    let label = pair.label;
+    let (lo, hi) = pair.range;
+    // Without an `xy` flag y is always its own value.
+    let split = xy.as_deref().copied().unwrap_or(true);
     let mut out = None;
     let bg = begin_row(ui);
     let row = ui.horizontal(|ui| {
         row_label(ui, cx, label, &chans);
         let (lo, hi) = slider_range(ui, cx.node, label, lo, hi);
-        let spec = crate::pairslider::PairSpec { lo: lo.min(0.0), hi, floor: 0.0, decimals: decimals() };
+        let spec = crate::pairslider::PairSpec { lo, hi, floor: pair.floor, decimals: decimals(), ratio: pair.ratio };
         let gap = ui.spacing().item_spacing.x;
         let trailing = DOT_W + gap;
         let id = (cx.node, label);
@@ -1208,7 +1267,7 @@ pub fn size_rows(
         let dy = cx.driven_of(&chans[1..]);
         if dx.is_some() || dy.is_some() {
             let sx = dx.unwrap_or_else(|| shown_value(cx, &chans[..1], *x));
-            let sy = if *xy { dy.unwrap_or_else(|| shown_value(cx, &chans[1..], *y)) } else { sx };
+            let sy = if split { dy.unwrap_or_else(|| shown_value(cx, &chans[1..], *y)) } else { sx };
             let mut v = [sx, sy];
             let r = crate::pairslider::show(ui, id, &mut v, spec, trailing, None, false, false);
             r.track.on_hover_text("driven by patch cable (live value)");
@@ -1219,7 +1278,7 @@ pub fn size_rows(
         let frozen = locked
             && chans.iter().any(|c| cx.anim.get(c).is_some_and(|k| !k.keys.is_empty()));
         let sx = shown_value(cx, &chans[..1], *x);
-        let sy = if *xy { shown_value(cx, &chans[1..], *y) } else { sx };
+        let sy = if split { shown_value(cx, &chans[1..], *y) } else { sx };
         let mut v = [sx, sy];
         let sens = sens_factor(ui);
         let suppress = cx.hud_live;
@@ -1237,16 +1296,28 @@ pub fn size_rows(
             out = Some(hud_from(cx, label, &chans, lo, hi));
         }
         if !suppress && v != [sx, sy] {
-            if v[0] != sx {
-                *x = v[0];
-            }
-            let curved = chans.iter().any(|c| cx.anim.get(c).is_some_and(|k| !k.keys.is_empty()));
-            if *xy || v[0] != v[1] {
-                *y = v[1];
-                *xy = true;
-            }
-            if *xy && v[0] == v[1] && !curved {
-                *xy = false;
+            match xy.as_deref_mut() {
+                None => {
+                    if v[0] != sx {
+                        *x = v[0];
+                    }
+                    if v[1] != sy {
+                        *y = v[1];
+                    }
+                }
+                Some(xy) => {
+                    if v[0] != sx {
+                        *x = v[0];
+                    }
+                    let curved = chans.iter().any(|c| cx.anim.get(c).is_some_and(|k| !k.keys.is_empty()));
+                    if *xy || v[0] != v[1] {
+                        *y = v[1];
+                        *xy = true;
+                    }
+                    if *xy && v[0] == v[1] && !curved {
+                        *xy = false;
+                    }
+                }
             }
         }
         key_dot(ui, cx, &chans);

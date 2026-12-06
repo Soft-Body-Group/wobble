@@ -2711,11 +2711,18 @@ fn tool_panel_ui(
                 // control says (a scale comes in locked).
                 let lid = egui::Id::new(("panel-pair-lock", id));
                 let start = matches!(&n.kind, NodeKind::Custom { params: cp, .. } if cp.get("lock").copied().unwrap_or(0.0) > 0.5);
-                let mut locked = ui.data(|d| d.get_temp::<bool>(lid)).unwrap_or(start);
-                // Pixels step by one, ratios by a hundredth.
-                let speed = if hi - lo > 100.0 { 1.0 } else { 0.01 };
-                let h = widgets::drags_locked(ui, cx, &cap, &mut [&mut a, &mut b], speed, (lo, hi), &chans, &mut locked);
-                ui.data_mut(|d| d.insert_temp(lid, locked));
+                let h = if start {
+                    // A scale: the split x/y slider, a plain drag keeping
+                    // the ratio (what the padlock was for).
+                    widgets::pair_row(ui, cx, &cap, &mut a, &mut b, (lo, hi), f32::NEG_INFINITY, true, chans.clone())
+                } else {
+                    let mut locked = ui.data(|d| d.get_temp::<bool>(lid)).unwrap_or(start);
+                    // Pixels step by one, ratios by a hundredth.
+                    let speed = if hi - lo > 100.0 { 1.0 } else { 0.01 };
+                    let h = widgets::drags_locked(ui, cx, &cap, &mut [&mut a, &mut b], speed, (lo, hi), &chans, &mut locked);
+                    ui.data_mut(|d| d.insert_temp(lid, locked));
+                    h
+                };
                 params.insert(names[0].clone(), a);
                 params.insert(names[1].clone(), b);
                 if h.is_some() {

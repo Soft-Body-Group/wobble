@@ -155,6 +155,7 @@ pub enum Channel {
     /// Lightwrap: band width and background blur (pixels), intensity.
     LightwrapWidth,
     LightwrapBgBlur,
+    LightwrapBgBlurY,
     LightwrapIntensity,
     /// ScreenKey: the screen colour, then its knobs.
     ScreenKeyR,

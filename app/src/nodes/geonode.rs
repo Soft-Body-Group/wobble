@@ -30,7 +30,8 @@ pub(crate) fn panel(
     rcx: &mut widgets::RowCtx,
     cx: Cx,
 ) -> Option<widgets::HudSlider> {
-    let mut hud_drag_out: Option<widgets::HudSlider> = None;
+    // A Cell, so `row` and `pair` can both hand a HUD drag-out back.
+    let hud_drag_out: std::cell::Cell<Option<widgets::HudSlider>> = std::cell::Cell::new(None);
     let Cx {
         gn,
         cur_t,
@@ -68,7 +69,7 @@ pub(crate) fn panel(
                 && sockets.get(i).is_some_and(|s| s.kind == engine::graph::PortKind::Field)
         })
         .collect();
-    let mut row = |ui: &mut egui::Ui,
+    let row = |ui: &mut egui::Ui,
                    rcx: &mut widgets::RowCtx,
                    label: &str,
                    v: &mut f32,
@@ -102,7 +103,7 @@ pub(crate) fn panel(
                     hi,
                     &[anim::Channel::Field(i as u16)],
                 ) {
-                    hud_drag_out = Some(h);
+                    hud_drag_out.set(Some(h));
                 }
             }
             None => {
@@ -116,6 +117,29 @@ pub(crate) fn panel(
                     );
                 });
             }
+        }
+    };
+    // An x/y pair (a scale, a size) as ONE split slider row — unless a
+    // socket of it is wired, where each half says so on its own row.
+    let pair = |ui: &mut egui::Ui,
+                rcx: &mut widgets::RowCtx,
+                label: &str,
+                v: &mut [f32; 2],
+                (lo, hi): (f32, f32),
+                i: usize,
+                floor: f32,
+                ratio: bool| {
+        if driven.get(i).copied().unwrap_or(false) || driven.get(i + 1).copied().unwrap_or(false) {
+            let [x, y] = v;
+            let base = label.trim_end_matches(" x/y");
+            row(ui, rcx, &format!("{base} x"), x, lo, hi, Some(i));
+            row(ui, rcx, &format!("{base} y"), y, lo, hi, Some(i + 1));
+            return;
+        }
+        let [x, y] = v;
+        let chans = [anim::Channel::Field(i as u16), anim::Channel::Field((i + 1) as u16)];
+        if let Some(h) = widgets::pair_row(ui, rcx, label, x, y, (lo, hi), floor, ratio, chans) {
+            hud_drag_out.set(Some(h));
         }
     };
     // A generator's style is a plain param: colours as
@@ -177,7 +201,7 @@ pub(crate) fn panel(
                 anim::Channel::Field(text_style_index(k) as u16)
             };
             if let Some(h) = nodes::text::geo_style_page(ui, rcx, fx, working, &ch) {
-                hud_drag_out = Some(h);
+                hud_drag_out.set(Some(h));
             }
         }
     } else if tab == "animate" {
@@ -191,7 +215,7 @@ pub(crate) fn panel(
             if let Some(h) =
                 nodes::text::animators_page(ui, rcx, &mut fx.animators, node, working, &ch)
             {
-                hud_drag_out = Some(h);
+                hud_drag_out.set(Some(h));
             }
         }
     } else if tab == "gradient" {
@@ -550,8 +574,7 @@ pub(crate) fn panel(
             row(ui, rcx, "translate x", &mut translate[0], -1.0, 1.0, Some(1));
             row(ui, rcx, "translate y", &mut translate[1], -1.0, 1.0, Some(2));
             row(ui, rcx, "rotate", rotate, -std::f32::consts::PI, std::f32::consts::PI, Some(3));
-            row(ui, rcx, "scale x", &mut scale[0], 0.0, 4.0, Some(4));
-            row(ui, rcx, "scale y", &mut scale[1], 0.0, 4.0, Some(5));
+            pair(ui, rcx, "scale", scale, (0.0, 4.0), 4, f32::NEG_INFINITY, true);
             let (lo, hi) = if *inherit { (-1.0, 1.0) } else { (-1.0, 2.0) };
             row(ui, rcx, "pivot x", &mut pivot[0], lo, hi, Some(6));
             row(ui, rcx, "pivot y", &mut pivot[1], lo, hi, Some(7));
@@ -894,5 +917,5 @@ pub(crate) fn panel(
         }
     }
     }
-    hud_drag_out
+    hud_drag_out.into_inner()
 }

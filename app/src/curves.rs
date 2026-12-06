@@ -555,7 +555,7 @@ pub(crate) fn ch_label(ch: Channel) -> std::borrow::Cow<'static, str> {
         GammaNodeMaster | GammaNodeR | GammaNodeG | GammaNodeB | GammaNodeA | GammaNodeMix => unreachable!(),
         ToneExposure | ToneThreshold | ToneWhite | ToneSoftness | ToneToe | ToneToePivot | ToneMix => unreachable!(),
         DespillStrength | DespillBias | DespillRestore | LightwrapWidth | LightwrapBgBlur
-        | LightwrapIntensity => unreachable!(),
+        | LightwrapBgBlurY | LightwrapIntensity => unreachable!(),
         ScreenKeyR | ScreenKeyG | ScreenKeyB | ScreenKeyBalance | ScreenKeyGain | ScreenKeyClipBlack
         | ScreenKeyClipWhite | ScreenKeyDespill | ScreenKeyRestore => unreachable!(),
         GradAngle | GradCenterX | GradCenterY | GradScale => unreachable!(),

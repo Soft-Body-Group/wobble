@@ -77,11 +77,16 @@ pub struct LightwrapParams {
     /// Multiplier on the wrap.
     pub intensity: f32,
     pub mode: WrapMode,
+    /// The background blur's sigma DOWN the picture, read only with `xy`
+    /// (`bg_blur` is then across). A uniform: each pass takes its own.
+    pub bg_blur_y: f32,
+    /// Separate background blur across and down.
+    pub xy: bool,
 }
 
 impl Default for LightwrapParams {
     fn default() -> Self {
-        Self { width: 12.0, bg_blur: 20.0, intensity: 1.0, mode: WrapMode::Add }
+        Self { width: 12.0, bg_blur: 20.0, intensity: 1.0, mode: WrapMode::Add, bg_blur_y: 20.0, xy: false }
     }
 }
 
@@ -277,10 +282,11 @@ impl StageDef for LightwrapParams {
     fn uniforms(&self, pass: usize, cx: &StageCx) -> Vec<f32> {
         // Both widths are pixels: scale with the proxy.
         let rgb = self.bg_blur.max(0.0) * cx.proxy_scale;
+        let rgb_y = if self.xy { self.bg_blur_y.max(0.0) * cx.proxy_scale } else { rgb };
         let a = self.width.max(0.0) * cx.proxy_scale;
         match pass {
             0 => vec![1.0, 0.0, rgb, a],
-            1 => vec![0.0, 1.0, rgb, a],
+            1 => vec![0.0, 1.0, rgb_y, a],
             _ => vec![self.intensity, self.mode.code(), 0.0, 0.0],
         }
     }
@@ -319,6 +325,18 @@ mod tests {
         let screen = LightwrapParams { mode: WrapMode::Screen, ..Default::default() };
         let s = screen.combine(fg, [10.0; 3], 0.0);
         assert!(s[0] <= 1.0 && s[0] > 0.5, "screen rolls off: {s:?}");
+    }
+
+    /// With `xy` the down pass takes `bg_blur_y`; without, `bg_blur` both
+    /// ways (a saved comp from before the field reads the same).
+    #[test]
+    fn bg_blur_splits_across_and_down() {
+        let cx = StageCx { canvas: (64, 64), proxy_scale: 1.0, frame: 0.0, fps: 24.0, passes: 3 };
+        let p = LightwrapParams { bg_blur: 8.0, bg_blur_y: 2.0, ..Default::default() };
+        assert_eq!(p.uniforms(1, &cx)[2], 8.0, "linked: y follows x");
+        let p = LightwrapParams { xy: true, ..p };
+        assert_eq!(p.uniforms(0, &cx)[2], 8.0);
+        assert_eq!(p.uniforms(1, &cx)[2], 2.0);
     }
 
     #[test]

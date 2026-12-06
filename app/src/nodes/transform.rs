@@ -38,21 +38,18 @@ pub(crate) fn panel(
         180.0,
         &[Rotate],
     ));
-    // Locked (the saved `scale_gang`), x and y keep their
-    // ratio — the HUD's ganged scale multiplies both too.
-    h = h.or(widgets::drags_locked(
-        ui,
-        rcx,
-        "scale",
-        {
-            let [sx, sy] = &mut t.scale;
-            &mut [sx, sy]
-        },
-        0.01,
-        (0.0, 4.0),
-        &[ScaleX, ScaleY],
-        &mut t.scale_gang,
-    ));
+    // One split slider: a plain drag scales both by one factor (the
+    // ratio survives), G one axis, S the spread; below 0 flips. The
+    // saved `scale_gang` (the viewer HUD's one-row-or-two) follows the
+    // values, as a blur's `xy` does.
+    let was = t.scale;
+    h = h.or({
+        let [sx, sy] = &mut t.scale;
+        widgets::pair_row(ui, rcx, "scale", sx, sy, (0.0, 4.0), f32::NEG_INFINITY, true, [ScaleX, ScaleY])
+    });
+    if t.scale != was {
+        t.scale_gang = t.scale[0] == t.scale[1];
+    }
     h = h.or(widgets::drags(
         ui,
         rcx,

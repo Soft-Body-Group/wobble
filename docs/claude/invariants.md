@@ -643,6 +643,13 @@
   checkbox any more. Values stop at 0; moving both, the pair stops when its
   lower half does. Egui-only, like `rgbslider`; it claims the same
   `rgbslider-grab` key while dragging so G/S never reach a pane's hotkeys.
+  Paired SCALES use it too, through `widgets::pair_row` (two independent
+  channels, no `xy` flag): Transform, Spline, Text and its animators, the
+  2dini field/geo scale and shape size, a tool's locked Pair control. A
+  scale row sets `ratio` (plain drag multiplies both, 2:1 stays 2:1) and
+  has no floor (below 0 flips); a Transform's `scale_gang` (the viewer
+  HUD's one row or two) follows the values. Lightwrap's bg blur is a
+  `size_pair` (a `size_rows` with its own label).
 - **Every "pick a colour" swatch uses `colorpicker`, never egui's stock
   `color_edit_button_*`.** `app/src/colorpicker.rs` is a swatch that opens a
   popup with wheel / rgb / hsl / lch modes over ONE stored value (linear,

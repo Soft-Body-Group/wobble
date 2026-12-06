@@ -16,7 +16,8 @@ pub(crate) fn panel(
     // channels are the owner's inner ones.
     inner: Option<u64>,
 ) -> Option<widgets::HudSlider> {
-    let mut hud_drag_out: Option<widgets::HudSlider> = None;
+    // A Cell, so `row` and `pair` can both hand a HUD drag-out back.
+    let hud_drag_out: std::cell::Cell<Option<widgets::HudSlider>> = std::cell::Cell::new(None);
     // The points picked in the viewer, for the tension row.
     let roto_picked: Vec<usize> = if spline_sel_node == Some(node) {
         spline_sel.iter().copied().collect()
@@ -45,7 +46,7 @@ pub(crate) fn panel(
         Some(id) => anim::Channel::Custom(anim::intern(&engine::geo::inner_channel(id, i))),
         None => anim::Channel::Field(i as u16),
     };
-    let mut row = |ui: &mut egui::Ui,
+    let row = |ui: &mut egui::Ui,
                    rcx: &mut widgets::RowCtx,
                    label: &str,
                    v: &mut f32,
@@ -79,7 +80,7 @@ pub(crate) fn panel(
                     hi,
                     &[chan(i)],
                 ) {
-                    hud_drag_out = Some(h);
+                    hud_drag_out.set(Some(h));
                 }
             }
             // No socket, no channel: a plain number.
@@ -94,6 +95,29 @@ pub(crate) fn panel(
                     );
                 });
             }
+        }
+    };
+    // An x/y pair (a scale, a size) as ONE split slider row — unless a
+    // socket of it is wired, where each half says so on its own row.
+    let pair = |ui: &mut egui::Ui,
+                rcx: &mut widgets::RowCtx,
+                label: &str,
+                v: &mut [f32; 2],
+                (lo, hi): (f32, f32),
+                i: usize,
+                floor: f32,
+                ratio: bool| {
+        if driven[i] || driven[i + 1] {
+            let [x, y] = v;
+            let base = label.trim_end_matches(" x/y");
+            row(ui, rcx, &format!("{base} x"), x, lo, hi, Some(i));
+            row(ui, rcx, &format!("{base} y"), y, lo, hi, Some(i + 1));
+            return;
+        }
+        let [x, y] = v;
+        let chans = [chan(i), chan(i + 1)];
+        if let Some(h) = widgets::pair_row(ui, rcx, label, x, y, (lo, hi), floor, ratio, chans) {
+            hud_drag_out.set(Some(h));
         }
     };
     match f {
@@ -138,7 +162,7 @@ pub(crate) fn panel(
                 4.0,
                 &[chan(0)],
             ) {
-                hud_drag_out = Some(h);
+                hud_drag_out.set(Some(h));
             }
             ui.weak("wire the output into any socket");
         }
@@ -160,8 +184,7 @@ pub(crate) fn panel(
                 }
             });
             row(ui, rcx, "scale", uniform, 0.001, 8.0, Some(7));
-            row(ui, rcx, "scale x", &mut scale[0], 0.001, 2.0, Some(0));
-            row(ui, rcx, "scale y", &mut scale[1], 0.001, 2.0, Some(1));
+            pair(ui, rcx, "scale x/y", scale, (0.001, 2.0), 0, 0.0, true);
             row(ui, rcx, "offset x", &mut offset[0], -4.0, 4.0, Some(2));
             row(ui, rcx, "offset y", &mut offset[1], -4.0, 4.0, Some(3));
             row(ui, rcx, "lacunarity", lacunarity, 1.0, 4.0, Some(4));
@@ -320,8 +343,7 @@ pub(crate) fn panel(
             if *mode == VoronoiMode::Smooth {
                 row(ui, rcx, "softness", &mut more.smooth, 0.001, 0.5, None);
             }
-            row(ui, rcx, "scale x", &mut scale[0], 0.001, 2.0, Some(0));
-            row(ui, rcx, "scale y", &mut scale[1], 0.001, 2.0, Some(1));
+            pair(ui, rcx, "scale", scale, (0.001, 2.0), 0, 0.0, true);
             row(ui, rcx, "jitter", jitter, 0.0, 1.0, Some(2));
             row(ui, rcx, "seed", seed, 0.0, 256.0, Some(3));
             row(ui, rcx, "speed x", speed, -4.0, 4.0, None);
@@ -387,8 +409,7 @@ pub(crate) fn panel(
             match *mode {
                 XformMode::Rotate => row(ui, rcx, "angle", angle, -180.0, 180.0, Some(3)),
                 XformMode::Scale => {
-                    row(ui, rcx, "scale x", &mut scale[0], 0.01, 8.0, Some(3));
-                    row(ui, rcx, "scale y", &mut scale[1], 0.01, 8.0, Some(4));
+                    pair(ui, rcx, "scale", scale, (0.01, 8.0), 3, f32::NEG_INFINITY, true);
                 }
                 XformMode::Polar | XformMode::Cartesian => {
                     row(ui, rcx, "spokes", &mut polar[0], 0.0, 16.0, Some(3));
@@ -435,8 +456,7 @@ pub(crate) fn panel(
             });
             row(ui, rcx, "centre x", &mut center[0], -1.0, 2.0, Some(0));
             row(ui, rcx, "centre y", &mut center[1], -1.0, 2.0, Some(1));
-            row(ui, rcx, "size x", &mut size[0], 0.0, 2.0, Some(2));
-            row(ui, rcx, "size y", &mut size[1], 0.0, 2.0, Some(3));
+            pair(ui, rcx, "size", size, (0.0, 2.0), 2, 0.0, false);
             row(ui, rcx, "feather", feather, 0.0, 1.0, Some(4));
             ui.weak("1 inside, 0 outside — a mask made here");
         }
@@ -465,5 +485,5 @@ pub(crate) fn panel(
     if !names.is_empty() {
         ui.weak(format!("sockets: {}", names.join(", ")));
     }
-    hud_drag_out
+    hud_drag_out.into_inner()
 }

@@ -8,7 +8,7 @@ use egui::{Color32, Painter, Pos2, Stroke, Vec2};
 use engine::graph::{LightwrapParams, WrapMode};
 
 pub const CHANNELS: &[Channel] =
-    &[Channel::LightwrapWidth, Channel::LightwrapBgBlur, Channel::LightwrapIntensity];
+    &[Channel::LightwrapWidth, Channel::LightwrapBgBlur, Channel::LightwrapBgBlurY, Channel::LightwrapIntensity];
 
 /// Three sliders and a picker.
 pub const TILES: usize = 2;
@@ -17,6 +17,7 @@ pub fn get(p: &LightwrapParams, ch: Channel) -> Option<f32> {
     Some(match ch {
         Channel::LightwrapWidth => p.width,
         Channel::LightwrapBgBlur => p.bg_blur,
+        Channel::LightwrapBgBlurY => p.bg_blur_y,
         Channel::LightwrapIntensity => p.intensity,
         _ => return None,
     })
@@ -26,6 +27,7 @@ pub fn set(p: &mut LightwrapParams, ch: Channel, v: f32) {
     match ch {
         Channel::LightwrapWidth => p.width = v,
         Channel::LightwrapBgBlur => p.bg_blur = v,
+        Channel::LightwrapBgBlurY => p.bg_blur_y = v,
         Channel::LightwrapIntensity => p.intensity = v,
         _ => {}
     }
@@ -36,6 +38,7 @@ pub fn label(ch: Channel) -> Option<&'static str> {
     Some(match ch {
         Channel::LightwrapWidth => "lightwrap width",
         Channel::LightwrapBgBlur => "lightwrap bg blur",
+        Channel::LightwrapBgBlurY => "lightwrap bg blur.y",
         Channel::LightwrapIntensity => "lightwrap intensity",
         _ => return None,
     })
@@ -53,7 +56,7 @@ pub fn panel(
     let mut h = None;
     for got in [
         widgets::slider(ui, rcx, "width", &mut p.width, 0.0, 100.0, &[LightwrapWidth]),
-        widgets::slider(ui, rcx, "bg blur", &mut p.bg_blur, 0.0, 200.0, &[LightwrapBgBlur]),
+        widgets::size_pair(ui, rcx, "bg blur", &mut p.bg_blur, &mut p.bg_blur_y, &mut p.xy, (0.0, 200.0), [LightwrapBgBlur, LightwrapBgBlurY]),
         widgets::slider(ui, rcx, "intensity", &mut p.intensity, 0.0, 4.0, &[LightwrapIntensity]),
     ]
     .into_iter()

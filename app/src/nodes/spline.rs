@@ -283,18 +283,10 @@ pub(crate) fn panel(
         (-180.0, 180.0),
         &[ch(SplineRot)],
     ));
-    h = h.take().or(widgets::drags_linked(
-        ui,
-        rcx,
-        "scale",
-        {
-            let [sx, sy] = &mut sp.xf.scale;
-            &mut [sx, sy]
-        },
-        0.005,
-        (0.0, 4.0),
-        &[ch(SplineSx), ch(SplineSy)],
-    ));
+    h = h.take().or({
+        let [sx, sy] = &mut sp.xf.scale;
+        widgets::pair_row(ui, rcx, "scale", sx, sy, (0.0, 4.0), f32::NEG_INFINITY, true, [ch(SplineSx), ch(SplineSy)])
+    });
     h = h.take().or(widgets::drags(
         ui,
         rcx,

@@ -321,6 +321,15 @@ impl Rows<'_, '_> {
         }
     }
 
+    /// A scale x/y: one split slider, a plain drag keeps the ratio.
+    fn scale(&mut self, ui: &mut egui::Ui, v: &mut [f32; 2], hud: (f32, f32), names: [&str; 2]) {
+        let [x, y] = v;
+        let chans = [(self.ch)(names[0]), (self.ch)(names[1])];
+        if let Some(h) = widgets::pair_row(ui, self.rcx, "scale", x, y, hud, f32::NEG_INFINITY, true, chans) {
+            self.out = Some(h);
+        }
+    }
+
     /// An rgb row, and its alpha when `alpha` names one.
     fn color(
         &mut self,
@@ -365,7 +374,7 @@ pub fn geo_style_page(
     choices(ui, "anchor", &mut fx.valign, &VAlign::ALL, VAlign::name);
     ui.checkbox(&mut fx.kerning, egui::RichText::new("kerning").small());
     r.slider(ui, "italic", &mut fx.skew, -30.0, 30.0, "italic");
-    r.xy(ui, "scale", &mut fx.scale, 0.01, (0.0, 4.0), ["scale.x", "scale.y"]);
+    r.scale(ui, &mut fx.scale, (0.0, 4.0), ["scale.x", "scale.y"]);
     r.slider(ui, "weight", &mut fx.weight, 0.0, 0.15, "weight");
     r.slider(ui, "outline", &mut fx.outline, 0.0, 0.2, "outline");
     if fx.outline > 0.0 {
@@ -509,14 +518,16 @@ pub fn animators_page(
                 r.out = Some(h);
             }
             let [sx, sy] = &mut a.scale;
-            if let Some(h) = widgets::drags(
+            if let Some(h) = widgets::pair_row(
                 ui,
                 r.rcx,
                 "scale",
-                &mut [sx, sy],
-                0.01,
+                sx,
+                sy,
                 (0.0, 4.0),
-                &[chan(&nm("scale.x")), chan(&nm("scale.y"))],
+                f32::NEG_INFINITY,
+                true,
+                [chan(&nm("scale.x")), chan(&nm("scale.y"))],
             ) {
                 r.out = Some(h);
             }
@@ -816,14 +827,7 @@ pub fn panel(
             r.slider(ui, "leading", &mut p.leading, 0.5, 3.0, "leading");
             r.slider(ui, "wrap px", &mut p.wrap, 0.0, 1920.0, "wrap");
             r.slider(ui, "rotation", &mut p.rotation, -180.0, 180.0, "rotation");
-            r.xy(
-                ui,
-                "scale",
-                &mut p.scale,
-                0.01,
-                (0.0, 4.0),
-                ["scale.x", "scale.y"],
-            );
+            r.scale(ui, &mut p.scale, (0.0, 4.0), ["scale.x", "scale.y"]);
             r.slider(ui, "italic", &mut p.skew, -30.0, 30.0, "skew");
         }
     }

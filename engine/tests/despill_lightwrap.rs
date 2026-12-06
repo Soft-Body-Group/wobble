@@ -191,7 +191,7 @@ fn lightwrap_renders_its_model() {
     upload(&ctx, &mut comp, 0, fg);
     upload(&ctx, &mut comp, 1, bg);
     for mode in WrapMode::ALL {
-        let p = LightwrapParams { width: 4.0, bg_blur: 6.0, intensity: 0.7, mode };
+        let p = LightwrapParams { width: 4.0, bg_blur: 6.0, intensity: 0.7, mode, ..Default::default() };
         let out = frame(&ctx, &mut comp, &wrap_graph(p, true));
         let alpha: Vec<f32> = (0..W).map(|x| fg(x, 0)[3]).collect();
         let ab = blur_row(&alpha, p.width);
