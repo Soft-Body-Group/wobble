@@ -362,6 +362,16 @@ impl Walk<'_> {
                 };
                 (at(e) - at(-e)) / (2.0 * e)
             }
+            // Carried in the xy plane.
+            FieldNode::Advect { dir, amount, period } => {
+                let k = arg(3, amount);
+                let v = [arg(1, dir[0]) * k, arg(2, dir[1]) * k];
+                let t0 = advect_phase(period, self.fr.tick);
+                let t1 = t0 + 0.5 - (t0 + 0.5).floor();
+                let a = wired(0, [p[0] - v[0] * t0, p[1] - v[1] * t0, p[2]], sd).unwrap_or(0.0);
+                let b = wired(0, [p[0] - v[0] * t1, p[1] - v[1] * t1, p[2]], sd).unwrap_or(0.0);
+                a + (b - a) * (1.0 - 2.0 * t0).abs()
+            }
             // The point's x and y turned, its z kept.
             FieldNode::Xform { mode, .. } => {
                 let c = [arg(1, f.unwired(1)), arg(2, f.unwired(2))];

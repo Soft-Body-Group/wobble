@@ -1054,3 +1054,59 @@ fn the_fbm_extras_and_time_match_the_cpu() {
         }
     }
 }
+
+/// Advect, Curve, Bias Gain and the colour ramp on the GPU are the CPU's.
+#[test]
+fn advect_curve_biasgain_and_ramp_match_the_cpu() {
+    use engine::graph::RampStop;
+    let Some(ctx) = ctx() else { return };
+    let mut comp = Compositor::new(ctx.device.clone(), ctx.queue.clone(), 4);
+    comp.ensure_output(W, H);
+    let mut cases: Vec<(&str, FieldGraph)> = Vec::new();
+    for (name, n) in [
+        ("advect", FieldNode::Advect { dir: [0.3, -0.1], amount: 0.7, period: 20.0 }),
+        ("curve", FieldNode::Curve { keys: vec![[0.2, 0.9], [0.5, 0.1], [0.7, 0.6], [0.9, 0.0]] }),
+        ("bias gain", FieldNode::BiasGain { bias: 0.7, gain: 0.25 }),
+    ] {
+        let mut g = FieldGraph::default();
+        g.nodes.insert(1, fbm(0.1));
+        g.nodes.insert(2, n);
+        g.edges.insert((2, 0), 1);
+        g.out = Some(2);
+        cases.push((name, g));
+    }
+    for (name, sub) in cases {
+        let mut g = comp_of(sub.clone());
+        let Some(NodeKind::Noise(np)) = g.nodes.get_mut(&1) else { unreachable!() };
+        np.time = 7.0;
+        let fr = np.frame(W as f32);
+        let img = render(&ctx, &mut comp, &g);
+        for (x, y) in [(3usize, 5usize), (40, 17), (128, 64), (200, 100), (250, 120)] {
+            let p = [(x as f32 + 0.5) / W as f32, (y as f32 + 0.5) / W as f32];
+            let cpu = engine::field::eval_frame(&sub, p, 0.0, &fr, 1.0);
+            let gpu = img[y * W as usize + x];
+            assert!((cpu - gpu).abs() < 6e-3, "{name} ({x},{y}): cpu {cpu} gpu {gpu}");
+        }
+    }
+    // The ramp: green is the ramp's green at the field's value.
+    let mut sub = FieldGraph::default();
+    sub.nodes.insert(1, fbm(0.1));
+    sub.out = Some(1);
+    let mut g = comp_of(sub.clone());
+    let Some(NodeKind::Noise(np)) = g.nodes.get_mut(&1) else { unreachable!() };
+    np.ramp_on = true;
+    np.ramp = vec![
+        RampStop { pos: 0.3, color: [0.0, 0.0, 1.0, 1.0] },
+        RampStop { pos: 0.5, color: [0.0, 2.0, 0.0, 1.0] },
+        RampStop { pos: 0.7, color: [1.0, 0.0, 0.0, 1.0] },
+    ];
+    let stops: Vec<(f32, [f32; 3])> = np.ramp.iter().map(|s| (s.pos, [s.color[0], s.color[1], s.color[2]])).collect();
+    let s = engine::field::ramp_stops(&stops);
+    let gimg = render_ch(&ctx, &mut comp, &g, 1);
+    for (x, y) in [(3usize, 5usize), (40, 17), (128, 64), (200, 100), (250, 120)] {
+        let p = [(x as f32 + 0.5) / W as f32, (y as f32 + 0.5) / W as f32];
+        let want = engine::field::ramp_cpu(&s, engine::field::eval_cpu(&sub, p, 0.0, 0.0, 1.0))[1];
+        let got = gimg[y * W as usize + x];
+        assert!((want - got).abs() < 1e-2, "ramp ({x},{y}): {want} vs {got}");
+    }
+}

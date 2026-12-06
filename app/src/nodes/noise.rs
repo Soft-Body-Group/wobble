@@ -10,6 +10,7 @@ pub(crate) fn panel(
     n: &mut engine::graph::NoiseParams,
     cur_t: u64,
     node: u64,
+    spec: crate::colorpicker::PickSpec,
 ) -> Option<widgets::HudSlider> {
     let mut hud_drag_out: Option<widgets::HudSlider> = None;
     widgets::gen_format_row(ui, ("noise-format", node), &mut n.size, &mut n.inherit);
@@ -37,6 +38,7 @@ pub(crate) fn panel(
             }
         });
     }
+    ramp_rows(ui, node, n, spec);
     ui.horizontal(|ui| {
         ui.add_sized([52.0, 16.0], egui::Label::new(egui::RichText::new("sample at").small()));
         for c in engine::graph::NoiseCoords::ALL {
@@ -222,4 +224,31 @@ pub(crate) fn panel(
         "open the node to edit its field graph"
     });
     hud_drag_out
+}
+
+/// The colour ramp: on/off, and its stops (position, colour).
+fn ramp_rows(ui: &mut egui::Ui, node: u64, n: &mut engine::graph::NoiseParams, spec: crate::colorpicker::PickSpec) {
+    ui.checkbox(&mut n.ramp_on, egui::RichText::new("colour ramp").small())
+        .on_hover_text("the field through a gradient: rgb from the stops instead of grey");
+    if !n.ramp_on {
+        return;
+    }
+    let mut drop = None;
+    let count = n.ramp.len();
+    for (i, st) in n.ramp.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.add(egui::DragValue::new(&mut st.pos).speed(widgets::rated(ui, 0.002)).range(0.0..=1.0).update_while_editing(false));
+            crate::colorpicker::button(ui, (node, "ramp-stop", i), &mut st.color, spec);
+            if count > 1 && ui.small_button("−").on_hover_text("remove this stop").clicked() {
+                drop = Some(i);
+            }
+        });
+    }
+    if let Some(i) = drop {
+        n.ramp.remove(i);
+    }
+    if n.ramp.len() < engine::field::RAMP_STOPS && ui.small_button("+ stop").clicked() {
+        let last = n.ramp.last().copied().unwrap_or(engine::graph::RampStop { pos: 0.0, color: [0.0, 0.0, 0.0, 1.0] });
+        n.ramp.push(engine::graph::RampStop { pos: (last.pos + 0.25).min(1.0), ..last });
+    }
 }

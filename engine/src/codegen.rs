@@ -2671,7 +2671,10 @@ fn emit(
                     // `var` only when the 8-bit step reassigns it, so a
                     // plain Noise emits exactly the WGSL it always did.
                     let kw = if n.eight_bit { "var" } else { "let" };
-                    if n.single {
+                    if n.ramp_on {
+                        // Through the colour ramp: rgb from its stops.
+                        writeln!(body, "    {kw} {v} = vec4f(nzf_ramp({n0}, {}u), 1.0);", slot + n.ramp_slot()).unwrap();
+                    } else if n.single {
                         // One channel, in all four lanes like a Load's
                         // single channel; the second field is not evaluated.
                         writeln!(body, "    {kw} {v} = vec4f({n0});").unwrap();
@@ -4498,6 +4501,10 @@ pub fn pack_params(graph: &Graph, layout: &ParamLayout, out_size: [f32; 2]) -> V
                     v[base + 4] = w.max(1.0);
                     v[base + 5] = h.max(1.0);
                     v[base + 6] = crate::field::sphere::radius(n.scale);
+                }
+                if n.ramp_on {
+                    let stops: Vec<(f32, [f32; 3])> = n.ramp.iter().map(|s| (s.pos, [s.color[0], s.color[1], s.color[2]])).collect();
+                    crate::field::pack_ramp(&stops, base + n.ramp_slot() * 4, &mut v[..]);
                 }
                 crate::field::pack_frame(&n.graph, base + n.header_slots() * 4, &mut v[..], &n.frame(out_size[0]));
             }

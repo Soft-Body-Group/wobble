@@ -25218,7 +25218,7 @@ impl Gfx {
                         nodes::extract::panel(ui, x, node, &mut extract_layers_req);
                     }
                     NodeKind::Noise(n) => {
-                        if let Some(h) = nodes::noise::panel(ui, &mut rcx, n, cur_t, node) {
+                        if let Some(h) = nodes::noise::panel(ui, &mut rcx, n, cur_t, node, pick_spec(working, false)) {
                             hud_drag_out = Some(h);
                         }
                     }

@@ -1101,6 +1101,26 @@ pub struct NoiseParams {
     /// wired into input 1 (a UV map, a position pass). A field default.
     #[cfg_attr(feature = "serde", serde(default))]
     pub coords: NoiseCoords,
+    /// The field through a colour ramp: red, green and blue from the stops
+    /// (scene-linear), alpha 1 — instead of the grey (or the 2d pair). Up to
+    /// `field::RAMP_STOPS`; their number and colours are uniforms, turning
+    /// the ramp on is topology.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub ramp_on: bool,
+    #[cfg_attr(feature = "serde", serde(default = "default_ramp"))]
+    pub ramp: Vec<RampStop>,
+}
+
+/// One stop of a Noise's colour ramp: where along the field, what colour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct RampStop {
+    pub pos: f32,
+    pub color: [f32; 4],
+}
+
+fn default_ramp() -> Vec<RampStop> {
+    vec![RampStop { pos: 0.0, color: [0.0, 0.0, 0.0, 1.0] }, RampStop { pos: 1.0, color: [1.0, 1.0, 1.0, 1.0] }]
 }
 
 /// What a Noise samples its field at.
@@ -1179,6 +1199,8 @@ impl Default for NoiseParams {
             eight_bit: false,
             projection: NoiseProjection::Flat,
             coords: NoiseCoords::Pixel,
+            ramp_on: false,
+            ramp: default_ramp(),
         }
     }
 }
@@ -1187,6 +1209,12 @@ impl NoiseParams {
     /// vec4s ahead of the sub-graph's own: a latlong adds its format and
     /// the sphere's radius.
     pub fn header_slots(&self) -> usize {
+        self.ramp_slot() + if self.ramp_on { 1 + crate::field::RAMP_STOPS } else { 0 }
+    }
+
+    /// Where the colour ramp's block starts, in vec4s from the node's base:
+    /// after the latlong's.
+    pub fn ramp_slot(&self) -> usize {
         match self.projection {
             NoiseProjection::Flat => 1,
             NoiseProjection::Latlong => 2,
@@ -8527,7 +8555,7 @@ impl NodeKind {
             // is a uniform, so turning a knob deep in a field graph is still
             // a param edit. Two dimensions emit a second call: topology too.
             NodeKind::Noise(n) => {
-                0xC00 ^ crate::field::topo_tag(&n.graph) ^ ((n.two_d as u64) << 40) ^ ((n.single as u64) << 41) ^ ((n.eight_bit as u64) << 42) ^ ((n.projection as u64) << 43) ^ ((n.coords as u64) << 45)
+                0xC00 ^ crate::field::topo_tag(&n.graph) ^ ((n.two_d as u64) << 40) ^ ((n.single as u64) << 41) ^ ((n.eight_bit as u64) << 42) ^ ((n.projection as u64) << 43) ^ ((n.coords as u64) << 45) ^ ((n.ramp_on as u64) << 47)
             }
             // A field node never reaches a comp graph's topology.
             NodeKind::Field(_) => 32,

@@ -824,6 +824,20 @@ pub enum FieldNode {
     /// loops every `length` frames. Resolved on the CPU per frame (the
     /// engine has no clock), so it is a uniform like any literal.
     Time { kind: TimeKind, fps: f32, length: f32 },
+    /// Flowmap advection: the source carried along a flow (x, y, times
+    /// `amount` per `period` frames) by two copies half a period apart,
+    /// each restarting while the other is at full weight — so the picture
+    /// streams forever without smearing out. Sockets field 0, x 1, y 2,
+    /// amount 3.
+    Advect { dir: [f32; 2], amount: f32, period: f32 },
+    /// A remapping curve: the input through a smooth spline that passes
+    /// through every key (monotone between keys, flat past the ends). Up to
+    /// [`CURVE_KEYS`] keys, sorted by x; their number is a uniform.
+    Curve { keys: Vec<[f32; 2]> },
+    /// Schlick's bias and gain on an input clamped to 0..1: bias leans the
+    /// midtones, gain pushes them towards (or away from) the ends. 0.5 is
+    /// no change for either. Sockets field 0, bias 1, gain 2.
+    BiasGain { bias: f32, gain: f32 },
     Voronoi {
         mode: VoronoiMode,
         scale: [f32; 2],
@@ -950,6 +964,117 @@ const fn fi(name: &'static str, slot: usize) -> FieldInput {
     FieldInput { name, slot }
 }
 
+/// Most stops a Noise's colour ramp holds.
+pub const RAMP_STOPS: usize = 8;
+
+/// A ramp's stops as packed: sorted by position, at most [`RAMP_STOPS`],
+/// at least one. Each is (position, r, g, b).
+pub fn ramp_stops(stops: &[(f32, [f32; 3])]) -> Vec<[f32; 4]> {
+    let mut v: Vec<[f32; 4]> = stops.iter().map(|(p, c)| [*p, c[0], c[1], c[2]]).collect();
+    v.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    v.truncate(RAMP_STOPS);
+    if v.is_empty() {
+        v.push([0.0, 0.0, 0.0, 0.0]);
+    }
+    v
+}
+
+/// Pack a ramp at float index `base`: the count, then one stop per vec4.
+pub fn pack_ramp(stops: &[(f32, [f32; 3])], base: usize, v: &mut [f32]) {
+    let s = ramp_stops(stops);
+    if base < v.len() {
+        v[base] = s.len() as f32;
+    }
+    for (i, st) in s.iter().enumerate() {
+        for (k, x) in st.iter().enumerate() {
+            if let Some(slot) = v.get_mut(base + 4 + i * 4 + k) {
+                *slot = *x;
+            }
+        }
+    }
+}
+
+/// `nzf_ramp`: the colour at `x`, linear between stops, held past the ends.
+pub fn ramp_cpu(s: &[[f32; 4]], x: f32) -> [f32; 3] {
+    let rgb = |a: &[f32; 4]| [a[1], a[2], a[3]];
+    if x <= s[0][0] {
+        return rgb(&s[0]);
+    }
+    for w in s.windows(2) {
+        if x <= w[1][0] {
+            let t = (x - w[0][0]) / (w[1][0] - w[0][0]).max(1e-6);
+            return std::array::from_fn(|k| w[0][k + 1] + (w[1][k + 1] - w[0][k + 1]) * t);
+        }
+    }
+    rgb(&s[s.len() - 1])
+}
+
+/// Most keys a Curve node holds.
+pub const CURVE_KEYS: usize = 8;
+
+/// A Curve's keys as the shader reads them: sorted by x, clamped to
+/// [`CURVE_KEYS`], at least two (a lone key is a flat line).
+pub fn curve_keys(keys: &[[f32; 2]]) -> Vec<[f32; 2]> {
+    let mut k: Vec<[f32; 2]> = keys.iter().copied().filter(|k| k[0].is_finite() && k[1].is_finite()).collect();
+    k.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    k.truncate(CURVE_KEYS);
+    match k.len() {
+        0 => vec![[0.0, 0.0], [1.0, 1.0]],
+        1 => vec![k[0], [k[0][0] + 1.0, k[0][1]]],
+        _ => k,
+    }
+}
+
+/// `nzf_curve`: the curve at `x`. Hermite between keys with
+/// Fritsch-Carlson-style tangents (0 where the neighbours disagree), so it
+/// never overshoots a key.
+pub fn curve_cpu(k: &[[f32; 2]], x: f32) -> f32 {
+    let n = k.len();
+    if x <= k[0][0] {
+        return k[0][1];
+    }
+    if x >= k[n - 1][0] {
+        return k[n - 1][1];
+    }
+    let slope = |i: usize| (k[i + 1][1] - k[i][1]) / (k[i + 1][0] - k[i][0]).max(1e-6);
+    let tan = |i: usize| {
+        if i == 0 {
+            return slope(0);
+        }
+        if i == n - 1 {
+            return slope(n - 2);
+        }
+        let (a, b) = (slope(i - 1), slope(i));
+        if a * b <= 0.0 { 0.0 } else { (a + b) * 0.5 }
+    };
+    let mut i = 0;
+    while i + 2 < n && x >= k[i + 1][0] {
+        i += 1;
+    }
+    let h = (k[i + 1][0] - k[i][0]).max(1e-6);
+    let t = (x - k[i][0]) / h;
+    let (t2, t3) = (t * t, t * t * t);
+    (2.0 * t3 - 3.0 * t2 + 1.0) * k[i][1]
+        + (t3 - 2.0 * t2 + t) * h * tan(i)
+        + (-2.0 * t3 + 3.0 * t2) * k[i + 1][1]
+        + (t3 - t2) * h * tan(i + 1)
+}
+
+/// `nzf_biasgain`.
+pub fn bias_gain_cpu(x: f32, bias: f32, gain: f32) -> f32 {
+    let bf = |t: f32, b: f32| t / ((1.0 / b - 2.0) * (1.0 - t) + 1.0);
+    // Perlin's gain leans the bias the other way, so gain up = contrast up.
+    let (b, g) = (bias.clamp(0.001, 0.999), 1.0 - gain.clamp(0.001, 0.999));
+    let t = bf(x.clamp(0.0, 1.0), b);
+    if t < 0.5 { bf(2.0 * t, g) * 0.5 } else { 1.0 - bf(2.0 - 2.0 * t, g) * 0.5 }
+}
+
+/// An Advect's phase at `tick`: how far through its period the first copy is.
+pub fn advect_phase(period: f32, tick: f32) -> f32 {
+    let t = tick / period.abs().max(1e-3);
+    t - t.floor()
+}
+
 /// A Warp's `amount` socket, in BOTH modes.
 pub const WARP_AMOUNT: usize = 2;
 /// An Offset Warp's `y` socket (Curl has none).
@@ -973,6 +1098,9 @@ impl FieldNode {
             FieldNode::Seed { .. } => "Seed",
             FieldNode::Xform { .. } => "Transform",
             FieldNode::Time { .. } => "Time",
+            FieldNode::Advect { .. } => "Advect",
+            FieldNode::Curve { .. } => "Curve",
+            FieldNode::BiasGain { .. } => "Bias Gain",
             FieldNode::Gradient { .. } => "Gradient",
             FieldNode::Output => "Output",
             FieldNode::MaskIn => "Mask",
@@ -1042,6 +1170,9 @@ impl FieldNode {
                 WarpMode::Curl => vec![fi("field", 0), fi("potential", 1), fi("amount", 3)],
             },
             FieldNode::Seed { .. } => vec![fi("field", 0), fi("shift", 1)],
+            FieldNode::Advect { .. } => vec![fi("field", 0), fi("x", 2), fi("y", 3), fi("amount", 1)],
+            FieldNode::Curve { .. } => vec![fi("field", 0)],
+            FieldNode::BiasGain { .. } => vec![fi("field", 0), fi("bias", 0), fi("gain", 1)],
             FieldNode::Xform { mode, .. } => {
                 let mut v = vec![fi("field", 0), fi("centre x", 0), fi("centre y", 1)];
                 for (i, n) in mode.params().iter().enumerate() {
@@ -1092,6 +1223,10 @@ impl FieldNode {
             (FieldNode::Mix { t, .. }, 2) => *t,
             (FieldNode::Warp { amount, .. }, WARP_AMOUNT) => *amount,
             (FieldNode::Seed { shift }, 1) => *shift,
+            (FieldNode::Advect { dir, .. }, i @ 1..=2) => dir[i - 1],
+            (FieldNode::Advect { amount, .. }, 3) => *amount,
+            (FieldNode::BiasGain { bias, .. }, 1) => *bias,
+            (FieldNode::BiasGain { gain, .. }, 2) => *gain,
             (FieldNode::Xform { center, .. }, 1) => center[0],
             (FieldNode::Xform { center, .. }, 2) => center[1],
             (FieldNode::Xform { mode: XformMode::Rotate, angle, .. }, 3) => *angle,
@@ -1135,6 +1270,10 @@ impl FieldNode {
             (FieldNode::Mix { t, .. }, 2) => t,
             (FieldNode::Warp { amount, .. }, WARP_AMOUNT) => amount,
             (FieldNode::Seed { shift }, 1) => shift,
+            (FieldNode::Advect { dir, .. }, i @ 1..=2) => &mut dir[i - 1],
+            (FieldNode::Advect { amount, .. }, 3) => amount,
+            (FieldNode::BiasGain { bias, .. }, 1) => bias,
+            (FieldNode::BiasGain { gain, .. }, 2) => gain,
             (FieldNode::Xform { center, .. }, 1) => &mut center[0],
             (FieldNode::Xform { center, .. }, 2) => &mut center[1],
             (FieldNode::Xform { mode: XformMode::Rotate, angle, .. }, 3) => angle,
@@ -1168,6 +1307,8 @@ impl FieldNode {
             // fBm's seven drivable params plus its octave count fill two
             // vec4s exactly, its mode a third; [`FbmMore`] three more.
             FieldNode::Fbm { .. } => 6,
+            // A count, then the keys two to a vec4; the count is a uniform.
+            FieldNode::Curve { .. } => 1 + CURVE_KEYS / 2,
             FieldNode::Voronoi { .. } | FieldNode::Warp { .. } | FieldNode::Shape { .. } | FieldNode::Xform { .. } => 2,
             // Two headers, then the subdivided outline: points 2 per vec4,
             // feathers 4 per vec4. The COUNT is topology (it moves the slot
@@ -1189,6 +1330,9 @@ impl FieldNode {
                 | FieldNode::Gradient { .. }
                 | FieldNode::Remap { .. }
                 | FieldNode::Xform { .. }
+                | FieldNode::Advect { .. }
+                | FieldNode::Curve { .. }
+                | FieldNode::BiasGain { .. }
                 | FieldNode::Output
         )
     }
@@ -1201,6 +1345,9 @@ impl FieldNode {
             | FieldNode::Warp { .. }
             | FieldNode::Seed { .. }
             | FieldNode::Xform { .. }
+            | FieldNode::Advect { .. }
+            | FieldNode::Curve { .. }
+            | FieldNode::BiasGain { .. }
             | FieldNode::Gradient { .. }
             | FieldNode::Output
             | FieldNode::Math { .. }
@@ -1283,6 +1430,24 @@ impl FieldNode {
                 put(v, 21, more.tile[1].max(0.0));
             }
             FieldNode::Time { kind, fps, length } => put(v, 0, time_value(kind, fps, length, fr.tick)),
+            FieldNode::Advect { dir, amount, period } => {
+                put(v, 0, advect_phase(period, fr.tick));
+                put(v, 1, amount);
+                put(v, 2, dir[0]);
+                put(v, 3, dir[1]);
+            }
+            FieldNode::Curve { ref keys } => {
+                let k = curve_keys(keys);
+                put(v, 0, k.len() as f32);
+                for (i, kk) in k.iter().enumerate() {
+                    put(v, 4 + i * 2, kk[0]);
+                    put(v, 5 + i * 2, kk[1]);
+                }
+            }
+            FieldNode::BiasGain { bias, gain } => {
+                put(v, 0, bias);
+                put(v, 1, gain);
+            }
             FieldNode::Voronoi { mode, scale, jitter, seed, speed } => {
                 put(v, 0, scale[0]);
                 put(v, 1, scale[1]);
@@ -1379,6 +1544,9 @@ impl FieldNode {
             FieldNode::Warp { mode, .. } => 8 + (*mode as u64) * 16,
             FieldNode::Seed { .. } => 9,
             FieldNode::Time { .. } => 16,
+            FieldNode::Advect { .. } => 17,
+            FieldNode::Curve { .. } => 18,
+            FieldNode::BiasGain { .. } => 19,
             // The mode decides how many sockets are read.
             FieldNode::Xform { mode, .. } => 15 + (*mode as u64) * 16,
             FieldNode::Gradient { axis, .. } => 10 + (*axis as u64) * 16,
@@ -1774,6 +1942,67 @@ fn nzf_fbmx(q: vec3f, oct_in: u32, lac: f32, gn: f32, seed: u32, mode: f32, a: v
     if (b.y == 1.0) { return ks * dsum.x / c.y; }
     return ks * dsum.y / c.z;
 }
+// `ramp_cpu`: count at P.v[base].x, then (position, r, g, b) per vec4.
+fn nzf_ramp(x: f32, base: u32) -> vec3f {
+    let n = u32(P.v[base].x);
+    var prev = P.v[base + 1u];
+    if (x <= prev.x) { return prev.yzw; }
+    for (var i = 1u; i < n; i = i + 1u) {
+        let s = P.v[base + 1u + i];
+        if (x <= s.x) {
+            return mix(prev.yzw, s.yzw, (x - prev.x) / max(s.x - prev.x, 1e-6));
+        }
+        prev = s;
+    }
+    return prev.yzw;
+}
+// `curve_cpu`: count at P.v[base].x, keys (x, y) two per vec4 after it.
+fn nzf_ckey(base: u32, i: u32) -> vec2f {
+    let v = P.v[base + 1u + (i >> 1u)];
+    return select(v.xy, v.zw, (i & 1u) == 1u);
+}
+fn nzf_cslope(base: u32, i: u32) -> f32 {
+    let a = nzf_ckey(base, i);
+    let b = nzf_ckey(base, i + 1u);
+    return (b.y - a.y) / max(b.x - a.x, 1e-6);
+}
+fn nzf_ctan(base: u32, i: u32, n: u32) -> f32 {
+    if (i == 0u) { return nzf_cslope(base, 0u); }
+    if (i == n - 1u) { return nzf_cslope(base, n - 2u); }
+    let a = nzf_cslope(base, i - 1u);
+    let b = nzf_cslope(base, i);
+    return select((a + b) * 0.5, 0.0, a * b <= 0.0);
+}
+fn nzf_curve(x: f32, base: u32) -> f32 {
+    let n = u32(P.v[base].x);
+    let k0 = nzf_ckey(base, 0u);
+    let kn = nzf_ckey(base, n - 1u);
+    if (x <= k0.x) { return k0.y; }
+    if (x >= kn.x) { return kn.y; }
+    var i = 0u;
+    loop {
+        if (i + 2u >= n || x < nzf_ckey(base, i + 1u).x) { break; }
+        i = i + 1u;
+    }
+    let a = nzf_ckey(base, i);
+    let b = nzf_ckey(base, i + 1u);
+    let h = max(b.x - a.x, 1e-6);
+    let t = (x - a.x) / h;
+    let t2 = t * t;
+    let t3 = t2 * t;
+    return (2.0 * t3 - 3.0 * t2 + 1.0) * a.y + (t3 - 2.0 * t2 + t) * h * nzf_ctan(base, i, n)
+        + (-2.0 * t3 + 3.0 * t2) * b.y + (t3 - t2) * h * nzf_ctan(base, i + 1u, n);
+}
+fn nzf_bias(t: f32, b: f32) -> f32 {
+    return t / ((1.0 / b - 2.0) * (1.0 - t) + 1.0);
+}
+fn nzf_biasgain(x: f32, bias: f32, gain: f32) -> f32 {
+    let b = clamp(bias, 0.001, 0.999);
+    let g = 1.0 - clamp(gain, 0.001, 0.999);
+    let t = nzf_bias(clamp(x, 0.0, 1.0), b);
+    if (t < 0.5) { return nzf_bias(2.0 * t, g) * 0.5; }
+    return 1.0 - nzf_bias(2.0 - 2.0 * t, g) * 0.5;
+}
 // Codes are `MathOp as u32`. The op is a uniform, so the branch is the
 // same for every pixel.
 fn nzf_math(a: f32, b: f32, k: f32, op: f32) -> f32 {
@@ -2076,6 +2305,28 @@ fn emit(
         }
         FieldNode::Time { .. } => {
             writeln!(body, "    return {};", lit(0)).unwrap();
+        }
+        FieldNode::Advect { .. } => match &driver[0] {
+            Some(src) => {
+                writeln!(body, "    let v = vec2f({}, {}) * {};", arg(1, "p"), arg(2, "p"), arg(3, "p")).unwrap();
+                writeln!(body, "    let t0 = {};", lit(0)).unwrap();
+                writeln!(body, "    let t1 = fract(t0 + 0.5);").unwrap();
+                let (d0, d1) = if sphere.is_some() {
+                    ("vec3f(v * t0, 0.0)", "vec3f(v * t1, 0.0)")
+                } else {
+                    ("v * t0", "v * t1")
+                };
+                writeln!(body, "    let a = {src}(p - {d0}, sd, m);").unwrap();
+                writeln!(body, "    let b = {src}(p - {d1}, sd, m);").unwrap();
+                writeln!(body, "    return mix(a, b, abs(1.0 - 2.0 * t0));").unwrap();
+            }
+            None => writeln!(body, "    return 0.0;").unwrap(),
+        },
+        FieldNode::Curve { .. } => {
+            writeln!(body, "    return nzf_curve({}, {b}u);", arg(0, "p")).unwrap();
+        }
+        FieldNode::BiasGain { .. } => {
+            writeln!(body, "    return nzf_biasgain({}, {}, {});", arg(0, "p"), arg(1, "p"), arg(2, "p")).unwrap();
         }
         FieldNode::Voronoi { .. } => {
             writeln!(body, "    let sx = max(abs({}), 1e-5);", arg(0, "p")).unwrap();
@@ -2928,6 +3179,17 @@ pub fn eval_one(
         }
         FieldNode::Const { value, .. } | FieldNode::Input { value, .. } => value,
         FieldNode::Time { kind, fps, length } => time_value(kind, fps, length, fr.tick),
+        FieldNode::Advect { dir, amount, period } => {
+            let k = arg!(3, p, amount);
+            let v = [arg!(1, p, dir[0]) * k, arg!(2, p, dir[1]) * k];
+            let t0 = advect_phase(period, fr.tick);
+            let t1 = t0 + 0.5 - (t0 + 0.5).floor();
+            let a = input(0, [p[0] - v[0] * t0, p[1] - v[1] * t0], sd).unwrap_or(0.0);
+            let b = input(0, [p[0] - v[0] * t1, p[1] - v[1] * t1], sd).unwrap_or(0.0);
+            a + (b - a) * (1.0 - 2.0 * t0).abs()
+        }
+        FieldNode::Curve { ref keys } => curve_cpu(&curve_keys(keys), arg!(0, p, 0.0)),
+        FieldNode::BiasGain { bias, gain } => bias_gain_cpu(arg!(0, p, 0.0), arg!(1, p, bias), arg!(2, p, gain)),
         FieldNode::Fbm { mode, scale, offset, lacunarity, gain, seed, octaves, speed, uniform, more } => {
             let pc = [input(8, p, sd).unwrap_or(p[0]), input(9, p, sd).unwrap_or(p[1])];
             let su = arg!(7, p, uniform);
@@ -3638,5 +3900,64 @@ mod more_tests {
         let mut v = [0.0f32; 4];
         FieldNode::Time { kind: TimeKind::Loop, fps: 24.0, length: 20.0 }.pack_frame(0, &mut v, &fr);
         assert!((v[0] - 0.5).abs() < 1e-6, "packed as a uniform");
+    }
+}
+
+#[cfg(test)]
+mod shaping_tests {
+    use super::*;
+
+    #[test]
+    fn a_curve_passes_through_its_keys_without_overshoot() {
+        let k = curve_keys(&[[1.0, 1.0], [0.0, 0.0], [0.4, 0.15], [0.6, 0.15]]);
+        assert_eq!(k[0], [0.0, 0.0], "sorted");
+        for q in &k {
+            assert!((curve_cpu(&k, q[0]) - q[1]).abs() < 1e-5);
+        }
+        // Flat between equal keys, flat past the ends, monotone where the
+        // keys are.
+        assert!((curve_cpu(&k, 0.5) - 0.15).abs() < 1e-5);
+        assert_eq!(curve_cpu(&k, -1.0), 0.0);
+        assert_eq!(curve_cpu(&k, 3.0), 1.0);
+        let mut last = -1.0;
+        for i in 0..=100 {
+            let y = curve_cpu(&k, i as f32 / 100.0);
+            assert!(y >= last - 1e-6 && (-1e-6..=1.0 + 1e-6).contains(&y));
+            last = y;
+        }
+        assert_eq!(curve_keys(&[]).len(), 2);
+    }
+
+    #[test]
+    fn bias_and_gain_at_half_change_nothing() {
+        for i in 0..=10 {
+            let x = i as f32 / 10.0;
+            assert!((bias_gain_cpu(x, 0.5, 0.5) - x).abs() < 1e-5);
+        }
+        assert!(bias_gain_cpu(0.5, 0.8, 0.5) > 0.5, "bias up lifts the middle");
+        assert!(bias_gain_cpu(0.25, 0.5, 0.8) < 0.25, "gain up pushes towards the ends");
+        assert_eq!(bias_gain_cpu(-3.0, 0.3, 0.7), 0.0);
+    }
+
+    #[test]
+    fn advection_streams_without_a_jump() {
+        let mut g = FieldGraph::default();
+        g.nodes.insert(1, FieldNode::default());
+        g.nodes.insert(2, FieldNode::Advect { dir: [0.2, 0.05], amount: 1.0, period: 24.0 });
+        g.edges.insert((2, 0), 1);
+        g.out = Some(2);
+        let at = |tick: f32| eval_frame(&g, [0.3, 0.2], 0.0, &Frame { tick, ..Frame::default() }, 1.0);
+        for t in [0.0f32, 12.0, 24.0, 6.0] {
+            assert!((at(t - 0.01) - at(t + 0.01)).abs() < 2e-3, "a jump at {t}");
+        }
+        assert!((at(3.0) - at(9.0)).abs() > 1e-3, "it moves");
+    }
+
+    #[test]
+    fn a_ramp_maps_the_field_to_colour() {
+        let s = ramp_stops(&[(1.0, [1.0, 0.0, 0.0]), (0.0, [0.0, 0.0, 1.0])]);
+        assert_eq!(ramp_cpu(&s, -1.0), [0.0, 0.0, 1.0]);
+        assert_eq!(ramp_cpu(&s, 2.0), [1.0, 0.0, 0.0]);
+        assert_eq!(ramp_cpu(&s, 0.5), [0.5, 0.0, 0.5]);
     }
 }

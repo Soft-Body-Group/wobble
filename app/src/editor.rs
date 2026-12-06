@@ -955,6 +955,13 @@ pub fn node_catalog() -> Vec<NodeEntry> {
                 period: [0.25, 0.25],
             })
         }),
+        e(FieldWarp, "Advect", false, |_| {
+            NodeKind::Field(fld::FieldNode::Advect { dir: [0.1, 0.0], amount: 1.0, period: 48.0 })
+        }),
+        e(FieldMath, "Curve", false, |_| {
+            NodeKind::Field(fld::FieldNode::Curve { keys: vec![[0.0, 0.0], [0.4, 0.15], [1.0, 1.0]] })
+        }),
+        e(FieldMath, "Bias Gain", false, |_| NodeKind::Field(fld::FieldNode::BiasGain { bias: 0.5, gain: 0.5 })),
         e(FieldWarp, "Seed", false, |_| {
             NodeKind::Field(fld::FieldNode::Seed { shift: 17.0 })
         }),

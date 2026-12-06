@@ -216,6 +216,63 @@ pub(crate) fn panel(
                     ui.weak("loop: the evolution repeats every so many frames · tile: repeats every so many units");
                 });
         }
+        FieldNode::Advect { dir, amount, period } => {
+            row(ui, rcx, "flow x", &mut dir[0], -1.0, 1.0, Some(1));
+            row(ui, rcx, "flow y", &mut dir[1], -1.0, 1.0, Some(2));
+            row(ui, rcx, "amount", amount, 0.0, 1.0, Some(3));
+            row(ui, rcx, "period", period, 1.0, 240.0, None);
+            ui.weak("carries the source along the flow; two copies half a period apart keep it from smearing");
+        }
+        FieldNode::Curve { keys } => {
+            let mut drop = None;
+            for (i, k) in keys.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.add_sized([40.0, 16.0], egui::Label::new(egui::RichText::new(format!("key {}", i + 1)).small()));
+                    ui.add(egui::DragValue::new(&mut k[0]).speed(widgets::rated(ui, 0.002)).update_while_editing(false));
+                    ui.add(egui::DragValue::new(&mut k[1]).speed(widgets::rated(ui, 0.002)).update_while_editing(false));
+                    if ui.small_button("−").on_hover_text("remove this key").clicked() {
+                        drop = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = drop {
+                keys.remove(i);
+            }
+            if keys.len() < CURVE_KEYS && ui.small_button("+ key").clicked() {
+                let last = keys.last().copied().unwrap_or([0.0, 0.0]);
+                keys.push([last[0] + 0.25, last[1]]);
+            }
+            let k = curve_keys(keys);
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().min(200.0), 60.0), egui::Sense::hover());
+            let pnt = ui.painter_at(rect);
+            pnt.rect_stroke(rect, 2.0, egui::Stroke::new(1.0, theme::cable().gamma_multiply(0.4)), egui::StrokeKind::Inside);
+            let (x0, x1) = (k[0][0], k[k.len() - 1][0].max(k[0][0] + 1e-3));
+            let ys: Vec<f32> = k.iter().map(|q| q[1]).collect();
+            let (y0, y1) = (ys.iter().cloned().fold(f32::MAX, f32::min), ys.iter().cloned().fold(f32::MIN, f32::max));
+            let span = (y1 - y0).max(1e-3);
+            let pt = |x: f32, y: f32| {
+                egui::pos2(
+                    rect.left() + (x - x0) / (x1 - x0) * rect.width(),
+                    rect.bottom() - (y - y0) / span * (rect.height() - 6.0) - 3.0,
+                )
+            };
+            let line: Vec<egui::Pos2> = (0..=48)
+                .map(|i| {
+                    let x = x0 + (x1 - x0) * i as f32 / 48.0;
+                    pt(x, curve_cpu(&k, x))
+                })
+                .collect();
+            pnt.add(egui::Shape::line(line, egui::Stroke::new(1.5, theme::cable())));
+            for q in &k {
+                pnt.circle_filled(pt(q[0], q[1]), 2.5, theme::cable());
+            }
+            ui.weak("input x → output y, smooth through every key, flat past the ends");
+        }
+        FieldNode::BiasGain { bias, gain } => {
+            row(ui, rcx, "bias", bias, 0.0, 1.0, Some(1));
+            row(ui, rcx, "gain", gain, 0.0, 1.0, Some(2));
+            ui.weak("0.5 is no change · the input is clamped to 0..1");
+        }
         FieldNode::Time { kind, fps, length } => {
             ui.horizontal(|ui| {
                 for k in TimeKind::ALL {
