@@ -59,10 +59,37 @@ fn sim_wgsl() -> String {
 }
 
 const SIM_BODY: &str = r#"
-@group(0) @binding(0) var<storage, read> sim: array<vec4f>;
+// The table is read_write only so `animate` can copy a frame's records in.
+@group(0) @binding(0) var<storage, read_write> sim: array<vec4f>;
 @group(0) @binding(1) var<storage, read_write> st: array<vec4f>;
+@group(0) @binding(2) var<storage, read> anim: array<vec4f>;
 
 fn slots() -> u32 { return bitcast<u32>(sim[0].z); }
+
+// Before a step: the frame's animated records (Sliders sampled a frame
+// each) copied into the table — one thread a vec4.
+@compute @workgroup_size(64)
+fn animate(@builtin(global_invocation_id) gid: vec3u) {
+    let n = bitcast<u32>(sim[1].z);
+    let frames = bitcast<u32>(sim[1].w);
+    if (n == 0u || frames == 0u) { return; }
+    let row = bitcast<u32>(anim[0].x);
+    let i = gid.x;
+    if (i >= row) { return; }
+    var acc = 0u;
+    var dst = 0u;
+    for (var k = 0u; k < n; k = k + 1u) {
+        let c = bitcast<u32>(anim[1u + k].y);
+        if (i < acc + c) {
+            dst = bitcast<u32>(anim[1u + k].x) + (i - acc);
+            break;
+        }
+        acc = acc + c;
+    }
+    let f = st[0].x + 1.0;
+    let r = u32(clamp(f - sim[1].x, 0.0, f32(frames - 1u)));
+    sim[dst] = anim[1u + n + r * row + i];
+}
 
 @compute @workgroup_size(256)
 fn reset(@builtin(global_invocation_id) gid: vec3u) {
@@ -526,6 +553,7 @@ pub struct ParticleRaster {
     reset: wgpu::ComputePipeline,
     step: wgpu::ComputePipeline,
     tick: wgpu::ComputePipeline,
+    animate: wgpu::ComputePipeline,
     sim_layout: wgpu::BindGroupLayout,
     draw: wgpu::RenderPipeline,
     /// Premultiplied over, for a Render whose blend is Over.
@@ -568,6 +596,10 @@ pub struct ParticleLayer {
     pub height: u32,
     pub dirty: bool,
     sim_buf: wgpu::Buffer,
+    /// The animated records (at least one vec4, so it always binds), and
+    /// the workgroups `animate` takes (0 = nothing animates).
+    anim_buf: wgpu::Buffer,
+    anim_groups: u32,
     state: Option<wgpu::Buffer>,
     sim_bind: Option<wgpu::BindGroup>,
     slots: u32,
@@ -629,8 +661,9 @@ impl ParticleRaster {
         let sim_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("particles-sim"),
             entries: &[
-                storage(0, true, wgpu::ShaderStages::COMPUTE),
+                storage(0, false, wgpu::ShaderStages::COMPUTE),
                 storage(1, false, wgpu::ShaderStages::COMPUTE),
+                storage(2, true, wgpu::ShaderStages::COMPUTE),
             ],
         });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -648,7 +681,7 @@ impl ParticleRaster {
                 cache: None,
             })
         };
-        let (reset, step, tick) = (kernel("reset"), kernel("step"), kernel("tick"));
+        let (reset, step, tick, animate) = (kernel("reset"), kernel("step"), kernel("tick"), kernel("animate"));
 
         let dmod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("particles-draw"),
@@ -715,7 +748,7 @@ impl ParticleRaster {
         });
         let (draw, draw_over) = (pipe(add), pipe(over));
         let timestamps = device.features().contains(wgpu::Features::TIMESTAMP_QUERY);
-        Self { reset, step, tick, sim_layout, draw, draw_over, draw_layout, timestamps }
+        Self { reset, step, tick, animate, sim_layout, draw, draw_over, draw_layout, timestamps }
     }
 
     pub fn make_layer(&self, device: &wgpu::Device, w: u32, h: u32) -> ParticleLayer {
@@ -736,7 +769,15 @@ impl ParticleRaster {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let anim_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("particles-anim"),
+            size: 16,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         ParticleLayer {
+            anim_buf,
+            anim_groups: 0,
             texture,
             view,
             width: w,
@@ -838,6 +879,21 @@ impl ParticleRaster {
                 c.slots as f32 * 2e-6
             };
             queue.write_buffer(&layer.sim_buf, 0, bytemuck::cast_slice(&c.sim));
+            let anim_bytes = (c.anim.len() * 4).max(16) as u64;
+            let mut rebind = false;
+            if anim_bytes > layer.anim_buf.size() {
+                layer.anim_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("particles-anim"),
+                    size: anim_bytes.next_power_of_two(),
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                rebind = true;
+            }
+            if !c.anim.is_empty() {
+                queue.write_buffer(&layer.anim_buf, 0, bytemuck::cast_slice(&c.anim));
+            }
+            layer.anim_groups = c.anim.first().map_or(0, |r| r.to_bits().div_ceil(64));
             if c.slots != layer.slots || layer.state.is_none() {
                 layer.slots = c.slots;
                 let state = device.create_buffer(&wgpu::BufferDescriptor {
@@ -848,18 +904,22 @@ impl ParticleRaster {
                         | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
+                layer.state = Some(state);
+                rebind = true;
+                // The draw bind groups point at the old state buffer.
+                layer.renders.clear();
+                layer.render_hash = u64::MAX;
+            }
+            if let (true, Some(state)) = (rebind, &layer.state) {
                 layer.sim_bind = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("particles-sim"),
                     layout: &self.sim_layout,
                     entries: &[
                         wgpu::BindGroupEntry { binding: 0, resource: layer.sim_buf.as_entire_binding() },
                         wgpu::BindGroupEntry { binding: 1, resource: state.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 2, resource: layer.anim_buf.as_entire_binding() },
                     ],
                 }));
-                layer.state = Some(state);
-                // The draw bind groups point at the old state buffer.
-                layer.renders.clear();
-                layer.render_hash = u64::MAX;
             }
             layer.origin = c.origin;
             layer.sim_hash = c.sim_hash;
@@ -947,6 +1007,10 @@ impl ParticleRaster {
         });
         pass.set_bind_group(0, bind, &[]);
         for _ in 0..n {
+            if layer.anim_groups > 0 {
+                pass.set_pipeline(&self.animate);
+                pass.dispatch_workgroups(layer.anim_groups, 1, 1);
+            }
             pass.set_pipeline(&self.step);
             pass.dispatch_workgroups(groups, 1, 1);
             pass.set_pipeline(&self.tick);

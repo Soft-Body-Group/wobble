@@ -1214,8 +1214,26 @@ README has the user story. What must stay true:
   over, opacity). Over is a second pipeline (One, OneMinusSrcAlpha) picked
   per Render; its `light` is plain brightness (no `0.02 / quality`) and
   the fade becomes coverage. Over is NOT depth-sorted (slot order).
-- Inner numbers are NOT channels in v1 (a dive drops inner curves, like
-  SDF's). The owner's are `particles.<name>`.
+- **Inner numbers animate through Slider nodes, never inner curves.** A
+  `PNode::Slider` is the owner's channel `particles.<slider name>`
+  (`slider_names`, `get`/`set` by name, keyed on the Particles panel). A
+  node's value sockets come after its stream inputs and are its
+  `sockets` list (`expose`/`unexpose`; a removed one stays as "" so later
+  wires hold); only numbers living in the node's own record (or a
+  Render's look) are drivable — never a slot allocation (rate, life) or
+  a field line's pole layout. `resolved()` applies them. A SIM parameter
+  on a keyed Slider is sampled a frame each from `origin()` by the app
+  (`nodes::particles::sample_sliders`, called where the engine graph is
+  built, out to `COMP_END`/the last key rounded up to 256 frames so the
+  playhead does not move them) into `ParticlesParams::samples`; compile
+  repacks each animated record per frame into `Compiled::anim`, which
+  joins `sim_hash`, and the `animate` kernel copies the frame's records
+  into the table before every step (the table binding is read_write for
+  that alone). A LOOK parameter takes the Slider's value now (the app
+  evaluates the channel per frame): a redraw, never a re-sim. Patch-bay
+  drive is not sampled: a sim parameter on a patched Slider re-simulates
+  as the value moves.
+- The owner's own numbers are `particles.<name>`.
 - `PARTICLES_DUMP=<dir> cargo test --release -p engine --test particles
   look -- --ignored` renders every preset at frame 90.
 

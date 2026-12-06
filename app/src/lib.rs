@@ -11695,6 +11695,7 @@ impl Gfx {
     /// the name, so the encoding stays owned by one place.
 
     fn redraw(&mut self) -> anyhow::Result<bool> {
+        nodes::particles::COMP_END.store(self.shot_span().1 as i64, std::sync::atomic::Ordering::Relaxed);
         let now = Instant::now();
         let dt = (now - self.last_frame).as_secs_f32();
         self.last_frame = now;

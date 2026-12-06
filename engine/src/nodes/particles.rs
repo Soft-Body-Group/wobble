@@ -107,7 +107,7 @@ impl ParticleGraph {
                     }
                 }
                 PNode::Render(r) => mv(&mut r.disc_center),
-                PNode::Merge => {}
+                PNode::Merge | PNode::Slider { .. } => {}
             }
         }
     }
@@ -188,6 +188,11 @@ pub struct EmitParams {
     pub burst: f32,
     pub burst_at: f32,
     pub burst_every: f32,
+    /// Parameters given a value socket, in socket order (after the
+    /// stream inputs): a Slider wired there drives it. "" is a socket
+    /// taken away, kept so the ones after it keep their wires.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Vec::is_empty"))]
+    pub sockets: Vec<String>,
 }
 
 impl Default for EmitParams {
@@ -212,6 +217,7 @@ impl Default for EmitParams {
             burst: 0.0,
             burst_at: 0.0,
             burst_every: 0.0,
+            sockets: Vec::new(),
         }
     }
 }
@@ -436,11 +442,16 @@ impl Default for Flat {
 pub struct Gravity {
     pub strength: f32,
     pub direction: f32,
+    /// Parameters given a value socket, in socket order (after the
+    /// stream inputs): a Slider wired there drives it. "" is a socket
+    /// taken away, kept so the ones after it keep their wires.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Vec::is_empty"))]
+    pub sockets: Vec<String>,
 }
 
 impl Default for Gravity {
     fn default() -> Self {
-        Gravity { strength: 0.1, direction: -90.0 }
+        Gravity { sockets: Vec::new(), strength: 0.1, direction: -90.0 }
     }
 }
 
@@ -454,11 +465,16 @@ pub struct Radial {
     pub center: [f32; 2],
     pub reach: f32,
     pub pull: bool,
+    /// Parameters given a value socket, in socket order (after the
+    /// stream inputs): a Slider wired there drives it. "" is a socket
+    /// taken away, kept so the ones after it keep their wires.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Vec::is_empty"))]
+    pub sockets: Vec<String>,
 }
 
 impl Default for Radial {
     fn default() -> Self {
-        Radial { strength: 0.2, center: [960.0, 540.0], reach: 0.0, pull: false }
+        Radial { sockets: Vec::new(), strength: 0.2, center: [960.0, 540.0], reach: 0.0, pull: false }
     }
 }
 
@@ -471,11 +487,16 @@ pub struct Vortex {
     pub center: [f32; 2],
     pub reach: f32,
     pub clockwise: bool,
+    /// Parameters given a value socket, in socket order (after the
+    /// stream inputs): a Slider wired there drives it. "" is a socket
+    /// taken away, kept so the ones after it keep their wires.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Vec::is_empty"))]
+    pub sockets: Vec<String>,
 }
 
 impl Default for Vortex {
     fn default() -> Self {
-        Vortex { strength: 0.2, center: [960.0, 540.0], reach: 0.0, clockwise: false }
+        Vortex { sockets: Vec::new(), strength: 0.2, center: [960.0, 540.0], reach: 0.0, clockwise: false }
     }
 }
 
@@ -484,11 +505,16 @@ impl Default for Vortex {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(default))]
 pub struct Drag {
     pub strength: f32,
+    /// Parameters given a value socket, in socket order (after the
+    /// stream inputs): a Slider wired there drives it. "" is a socket
+    /// taken away, kept so the ones after it keep their wires.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Vec::is_empty"))]
+    pub sockets: Vec<String>,
 }
 
 impl Default for Drag {
     fn default() -> Self {
-        Drag { strength: 0.05 }
+        Drag { sockets: Vec::new(), strength: 0.05 }
     }
 }
 
@@ -503,11 +529,16 @@ pub struct Turbulence {
     pub speed: f32,
     pub follow: f32,
     pub seed: f32,
+    /// Parameters given a value socket, in socket order (after the
+    /// stream inputs): a Slider wired there drives it. "" is a socket
+    /// taken away, kept so the ones after it keep their wires.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Vec::is_empty"))]
+    pub sockets: Vec<String>,
 }
 
 impl Default for Turbulence {
     fn default() -> Self {
-        Turbulence { strength: 2.0, scale: 200.0, speed: 0.02, follow: 1.0, seed: 0.0 }
+        Turbulence { sockets: Vec::new(), strength: 2.0, scale: 200.0, speed: 0.02, follow: 1.0, seed: 0.0 }
     }
 }
 
@@ -522,11 +553,16 @@ pub struct Attractor {
     pub core: f32,
     pub reach: f32,
     pub push: bool,
+    /// Parameters given a value socket, in socket order (after the
+    /// stream inputs): a Slider wired there drives it. "" is a socket
+    /// taken away, kept so the ones after it keep their wires.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Vec::is_empty"))]
+    pub sockets: Vec<String>,
 }
 
 impl Default for Attractor {
     fn default() -> Self {
-        Attractor { strength: 0.5, center: [960.0, 540.0], core: 40.0, reach: 0.0, push: false }
+        Attractor { sockets: Vec::new(), strength: 0.5, center: [960.0, 540.0], core: 40.0, reach: 0.0, push: false }
     }
 }
 
@@ -544,11 +580,16 @@ pub struct Kill {
     /// `KillShape::Age`: frames.
     pub age: f32,
     pub invert: bool,
+    /// Parameters given a value socket, in socket order (after the
+    /// stream inputs): a Slider wired there drives it. "" is a socket
+    /// taken away, kept so the ones after it keep their wires.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Vec::is_empty"))]
+    pub sockets: Vec<String>,
 }
 
 impl Default for Kill {
     fn default() -> Self {
-        Kill { shape: KillShape::Circle, center: [960.0, 540.0], radius: 280.0, size: [400.0, 300.0], age: 60.0, invert: false }
+        Kill { sockets: Vec::new(), shape: KillShape::Circle, center: [960.0, 540.0], radius: 280.0, size: [400.0, 300.0], age: 60.0, invert: false }
     }
 }
 
@@ -608,11 +649,17 @@ pub struct FieldLinesParams {
     /// across the face, and a Render's `occlude` hides the ones behind the
     /// disc. (Plasma's `depth`.)
     pub sphere: f32,
+    /// Parameters given a value socket, in socket order (after the
+    /// stream inputs): a Slider wired there drives it. "" is a socket
+    /// taken away, kept so the ones after it keep their wires.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Vec::is_empty"))]
+    pub sockets: Vec<String>,
 }
 
 impl Default for FieldLinesParams {
     fn default() -> Self {
         FieldLinesParams {
+            sockets: Vec::new(),
             strength: 1.5,
             follow: 1.0,
             center: [960.0, 540.0],
@@ -733,6 +780,32 @@ impl Force {
         }
     }
 
+    pub fn sockets(&self) -> &Vec<String> {
+        match self {
+            Force::Gravity(x) => &x.sockets,
+            Force::Radial(x) => &x.sockets,
+            Force::Vortex(x) => &x.sockets,
+            Force::Drag(x) => &x.sockets,
+            Force::Turbulence(x) => &x.sockets,
+            Force::Attractor(x) => &x.sockets,
+            Force::Kill(x) => &x.sockets,
+            Force::FieldLines(x) => &x.sockets,
+        }
+    }
+
+    pub fn sockets_mut(&mut self) -> &mut Vec<String> {
+        match self {
+            Force::Gravity(x) => &mut x.sockets,
+            Force::Radial(x) => &mut x.sockets,
+            Force::Vortex(x) => &mut x.sockets,
+            Force::Drag(x) => &mut x.sockets,
+            Force::Turbulence(x) => &mut x.sockets,
+            Force::Attractor(x) => &mut x.sockets,
+            Force::Kill(x) => &mut x.sockets,
+            Force::FieldLines(x) => &mut x.sockets,
+        }
+    }
+
     /// The strength, where the kind has one.
     pub fn strength(&self) -> Option<f32> {
         match self {
@@ -804,6 +877,15 @@ impl Force {
         if let (Some(a), Some(b)) = (src.reach_mut().copied(), out.reach_mut()) {
             *b = a;
         }
+        // Value sockets stay where they were (their wires with them); one
+        // the new kind cannot drive goes dead.
+        let params = PNode::Force(out.clone()).params();
+        let mut socks: Vec<String> =
+            self.sockets().iter().map(|s| if params.contains(&s.as_str()) { s.clone() } else { String::new() }).collect();
+        while socks.last().is_some_and(|s| s.is_empty()) {
+            socks.pop();
+        }
+        *out.sockets_mut() = socks;
         out
     }
 
@@ -864,13 +946,18 @@ impl Force {
 impl From<Flat> for Force {
     fn from(f: Flat) -> Force {
         match f.kind {
-            ForceKind::Gravity => Force::Gravity(Gravity { strength: f.strength, direction: f.direction }),
-            ForceKind::Radial => Force::Radial(Radial { strength: f.strength, center: f.center, reach: f.radius, pull: f.invert }),
+            ForceKind::Gravity => Force::Gravity(Gravity {
+                sockets: Vec::new(), strength: f.strength, direction: f.direction }),
+            ForceKind::Radial => Force::Radial(Radial {
+                sockets: Vec::new(), strength: f.strength, center: f.center, reach: f.radius, pull: f.invert }),
             ForceKind::Vortex => {
-                Force::Vortex(Vortex { strength: f.strength, center: f.center, reach: f.radius, clockwise: f.invert })
+                Force::Vortex(Vortex {
+                sockets: Vec::new(), strength: f.strength, center: f.center, reach: f.radius, clockwise: f.invert })
             }
-            ForceKind::Drag => Force::Drag(Drag { strength: f.strength }),
+            ForceKind::Drag => Force::Drag(Drag {
+                sockets: Vec::new(), strength: f.strength }),
             ForceKind::Turbulence => Force::Turbulence(Turbulence {
+                sockets: Vec::new(),
                 strength: f.strength,
                 scale: f.scale,
                 speed: f.speed,
@@ -878,6 +965,7 @@ impl From<Flat> for Force {
                 seed: f.seed,
             }),
             ForceKind::Attractor => Force::Attractor(Attractor {
+                sockets: Vec::new(),
                 strength: f.strength,
                 center: f.center,
                 core: f.scale,
@@ -885,6 +973,7 @@ impl From<Flat> for Force {
                 push: f.invert,
             }),
             ForceKind::Kill => Force::Kill(Kill {
+                sockets: Vec::new(),
                 shape: f.kill_shape,
                 center: f.center,
                 radius: f.radius,
@@ -893,6 +982,7 @@ impl From<Flat> for Force {
                 invert: f.invert,
             }),
             ForceKind::FieldLines => Force::FieldLines(FieldLinesParams {
+                sockets: Vec::new(),
                 strength: f.strength,
                 follow: f.follow,
                 center: f.center,
@@ -978,6 +1068,11 @@ pub struct RenderParams {
     pub blend: RenderBlend,
     /// Over: a particle's coverage at the middle of it (0..1).
     pub opacity: f32,
+    /// Parameters given a value socket, in socket order (after the
+    /// stream inputs): a Slider wired there drives it. "" is a socket
+    /// taken away, kept so the ones after it keep their wires.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Vec::is_empty"))]
+    pub sockets: Vec<String>,
 }
 
 impl Default for RenderParams {
@@ -1001,6 +1096,7 @@ impl Default for RenderParams {
             mode: RenderMode::Streak,
             blend: RenderBlend::Add,
             opacity: 1.0,
+            sockets: Vec::new(),
         }
     }
 }
@@ -1013,7 +1109,30 @@ pub enum PNode {
     Force(Force),
     Merge,
     Render(RenderParams),
+    /// A number with a name: the owner's channel `particles.<name>`, keyed
+    /// on the Particles panel. Wired into a value socket it drives that
+    /// parameter; animated, a sim parameter is sampled per frame into the
+    /// table the step kernel reads (no re-simulation per frame).
+    Slider {
+        #[cfg_attr(feature = "serde", serde(default))]
+        name: String,
+        #[cfg_attr(feature = "serde", serde(default))]
+        value: f32,
+    },
 }
+
+/// The name a Slider shows outside the graph ("slider" when unnamed).
+pub fn slider_name(name: &str) -> &str {
+    if name.trim().is_empty() { "slider" } else { name.trim() }
+}
+
+/// What each kind lets a socket drive: numbers that live in the node's own
+/// table record (or, for a Render, in its look), so a sample a frame is
+/// one record copy. Never a slot allocation (rate, life) or a field
+/// line's pole layout.
+const EMIT_PARAMS: &[&str] =
+    &["centre x", "centre y", "size x", "size y", "angle", "speed", "speed var", "direction", "spread", "normal"];
+const RENDER_PARAMS: &[&str] = &["brightness", "streak", "stretch", "width", "opacity", "fade in", "fade out", "vary"];
 
 impl Default for PNode {
     fn default() -> Self {
@@ -1028,7 +1147,153 @@ impl PNode {
         v.extend(ForceKind::ALL.iter().map(|k| PNode::Force(Force::of(*k))));
         v.push(PNode::Merge);
         v.push(PNode::Render(RenderParams::default()));
+        v.push(PNode::Slider { name: String::new(), value: 1.0 });
         v
+    }
+
+    /// Stream inputs (the wires particles flow along), before any value
+    /// socket.
+    pub fn streams(&self) -> usize {
+        match self {
+            PNode::Emit(_) | PNode::Slider { .. } => 0,
+            PNode::Force(_) | PNode::Render(_) => 1,
+            PNode::Merge => 2,
+        }
+    }
+
+    /// The parameters a value socket may drive.
+    pub fn params(&self) -> &'static [&'static str] {
+        match self {
+            PNode::Emit(_) => EMIT_PARAMS,
+            PNode::Render(_) => RENDER_PARAMS,
+            PNode::Force(f) => match f {
+                Force::Gravity(_) => &["strength", "direction"],
+                Force::Radial(_) | Force::Vortex(_) => &["strength", "centre x", "centre y", "reach"],
+                Force::Drag(_) => &["strength"],
+                Force::Turbulence(_) => &["strength", "scale", "speed", "follow"],
+                Force::Attractor(_) => &["strength", "centre x", "centre y", "core", "reach"],
+                Force::Kill(_) => &["centre x", "centre y", "radius", "size x", "size y", "age"],
+                Force::FieldLines(_) => &["speed", "follow"],
+            },
+            PNode::Merge | PNode::Slider { .. } => &[],
+        }
+    }
+
+    /// A drivable parameter by name.
+    pub fn param_mut(&mut self, name: &str) -> Option<&mut f32> {
+        Some(match (self, name) {
+            (PNode::Emit(e), n) => match n {
+                "centre x" => &mut e.center[0],
+                "centre y" => &mut e.center[1],
+                "size x" => &mut e.size[0],
+                "size y" => &mut e.size[1],
+                "angle" => &mut e.angle,
+                "speed" => &mut e.speed,
+                "speed var" => &mut e.speed_var,
+                "direction" => &mut e.direction,
+                "spread" => &mut e.spread,
+                "normal" => &mut e.normal,
+                _ => return None,
+            },
+            (PNode::Render(r), n) => match n {
+                "brightness" => &mut r.brightness,
+                "streak" => &mut r.streak,
+                "stretch" => &mut r.stretch,
+                "width" => &mut r.width,
+                "opacity" => &mut r.opacity,
+                "fade in" => &mut r.fade_in,
+                "fade out" => &mut r.fade_out,
+                "vary" => &mut r.vary,
+                _ => return None,
+            },
+            (PNode::Force(f), n) => match (f, n) {
+                (Force::Gravity(x), "strength") => &mut x.strength,
+                (Force::Gravity(x), "direction") => &mut x.direction,
+                (Force::Radial(x), "strength") => &mut x.strength,
+                (Force::Radial(x), "centre x") => &mut x.center[0],
+                (Force::Radial(x), "centre y") => &mut x.center[1],
+                (Force::Radial(x), "reach") => &mut x.reach,
+                (Force::Vortex(x), "strength") => &mut x.strength,
+                (Force::Vortex(x), "centre x") => &mut x.center[0],
+                (Force::Vortex(x), "centre y") => &mut x.center[1],
+                (Force::Vortex(x), "reach") => &mut x.reach,
+                (Force::Drag(x), "strength") => &mut x.strength,
+                (Force::Turbulence(x), "strength") => &mut x.strength,
+                (Force::Turbulence(x), "scale") => &mut x.scale,
+                (Force::Turbulence(x), "speed") => &mut x.speed,
+                (Force::Turbulence(x), "follow") => &mut x.follow,
+                (Force::Attractor(x), "strength") => &mut x.strength,
+                (Force::Attractor(x), "centre x") => &mut x.center[0],
+                (Force::Attractor(x), "centre y") => &mut x.center[1],
+                (Force::Attractor(x), "core") => &mut x.core,
+                (Force::Attractor(x), "reach") => &mut x.reach,
+                (Force::Kill(x), "centre x") => &mut x.center[0],
+                (Force::Kill(x), "centre y") => &mut x.center[1],
+                (Force::Kill(x), "radius") => &mut x.radius,
+                (Force::Kill(x), "size x") => &mut x.size[0],
+                (Force::Kill(x), "size y") => &mut x.size[1],
+                (Force::Kill(x), "age") => &mut x.age,
+                (Force::FieldLines(x), "speed") => &mut x.strength,
+                (Force::FieldLines(x), "follow") => &mut x.follow,
+                _ => return None,
+            },
+            (PNode::Merge | PNode::Slider { .. }, _) => return None,
+        })
+    }
+
+    /// The value sockets, in order ("" = one taken away).
+    pub fn sockets(&self) -> &[String] {
+        match self {
+            PNode::Emit(e) => &e.sockets,
+            PNode::Render(r) => &r.sockets,
+            PNode::Force(f) => f.sockets(),
+            PNode::Merge | PNode::Slider { .. } => &[],
+        }
+    }
+
+    pub fn sockets_mut(&mut self) -> Option<&mut Vec<String>> {
+        match self {
+            PNode::Emit(e) => Some(&mut e.sockets),
+            PNode::Render(r) => Some(&mut r.sockets),
+            PNode::Force(f) => Some(f.sockets_mut()),
+            PNode::Merge | PNode::Slider { .. } => None,
+        }
+    }
+
+    /// Give `param` a value socket (the first free one, else a new one at
+    /// the end). False if it has one or is not drivable.
+    pub fn expose(&mut self, param: &str) -> bool {
+        if !self.params().contains(&param) || self.sockets().iter().any(|s| s == param) {
+            return false;
+        }
+        let Some(v) = self.sockets_mut() else { return false };
+        match v.iter_mut().find(|s| s.is_empty()) {
+            Some(free) => *free = param.to_string(),
+            None => v.push(param.to_string()),
+        }
+        true
+    }
+
+    /// Take `param`'s socket away. Its place stays (empty) unless it was
+    /// the last, so the sockets after it keep their wires.
+    pub fn unexpose(&mut self, param: &str) {
+        if let Some(v) = self.sockets_mut() {
+            for s in v.iter_mut() {
+                if s == param {
+                    s.clear();
+                }
+            }
+            while v.last().is_some_and(|s| s.is_empty()) {
+                v.pop();
+            }
+        }
+    }
+
+    /// The parameter a value socket at `port` drives.
+    pub fn socket_param(&self, port: usize) -> Option<&'static str> {
+        let k = port.checked_sub(self.streams())?;
+        let name = self.sockets().get(k)?;
+        self.params().iter().copied().find(|p| *p == name)
     }
 
     pub fn name(&self) -> &'static str {
@@ -1046,16 +1311,22 @@ impl PNode {
             },
             PNode::Merge => "Merge",
             PNode::Render(_) => "Render",
+            PNode::Slider { .. } => "Slider",
         }
     }
 
-    /// Socket names, in order.
-    pub fn inputs(&self) -> &'static [&'static str] {
-        match self {
-            PNode::Emit(_) => &[],
-            PNode::Force(_) | PNode::Render(_) => &["particles"],
-            PNode::Merge => &["a", "b"],
+    /// Socket names, in order: the streams, then a value socket for each
+    /// exposed parameter ("-" for one taken away).
+    pub fn inputs(&self) -> Vec<&'static str> {
+        let mut v: Vec<&'static str> = match self {
+            PNode::Emit(_) | PNode::Slider { .. } => vec![],
+            PNode::Force(_) | PNode::Render(_) => vec!["particles"],
+            PNode::Merge => vec!["a", "b"],
+        };
+        for k in 0..self.sockets().len() {
+            v.push(self.socket_param(self.streams() + k).unwrap_or("-"));
         }
+        v
     }
 
     /// A node just made: put whatever it is centred on at `c` (the middle
@@ -1070,7 +1341,7 @@ impl PNode {
                 }
             }
             PNode::Render(r) => r.disc_center = c,
-            PNode::Merge => {}
+            PNode::Merge | PNode::Slider { .. } => {}
         }
     }
 
@@ -1080,6 +1351,7 @@ impl PNode {
             PNode::Force(_) => 0x52,
             PNode::Merge => 0x53,
             PNode::Render(_) => 0x54,
+            PNode::Slider { .. } => 0x55,
         }
     }
 }
@@ -1114,6 +1386,12 @@ pub struct ParticlesParams {
     /// OVER a background like any other layer).
     pub alpha: f32,
     pub graph: ParticleGraph,
+    /// Animated Sliders, sampled a frame each from the sim's origin
+    /// (`start - preroll`), stamped by the app from the owner's curves.
+    /// TRANSIENT. A sim parameter a sampled Slider drives reads its value
+    /// per frame from these; past the end it holds the last.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub samples: BTreeMap<String, Vec<f32>>,
 }
 
 impl Default for ParticlesParams {
@@ -1129,6 +1407,7 @@ impl Default for ParticlesParams {
             quality: 1.0,
             alpha: 1.0,
             graph: ParticleGraph::default(),
+            samples: BTreeMap::new(),
         }
     }
 }
@@ -1165,6 +1444,9 @@ pub struct Compiled {
     /// The frame the simulation starts empty at.
     pub origin: i64,
     pub substeps: u32,
+    /// Animated records, a frame each (empty = nothing animates); the
+    /// layout `animate` reads (see `compile_in`).
+    pub anim: Vec<f32>,
 }
 
 impl ParticlesParams {
@@ -1184,18 +1466,80 @@ impl ParticlesParams {
         })
     }
 
-    pub fn get(&self, name: &str) -> Option<f32> {
-        self.clone().field(name).map(|v| *v)
+    /// The graph's Sliders by name, in id order (one channel per name;
+    /// two Sliders sharing a name share it). Never an owner name.
+    pub fn slider_names(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for n in self.graph.nodes.values() {
+            if let PNode::Slider { name, .. } = n {
+                let nm = slider_name(name);
+                if !NAMES.contains(&nm) && !out.iter().any(|o| o == nm) {
+                    out.push(nm.to_string());
+                }
+            }
+        }
+        out
     }
 
-    pub fn set(&mut self, name: &str, v: f32) -> bool {
-        match self.field(name) {
-            Some(f) => {
-                *f = v;
-                true
-            }
-            None => false,
+    /// An owner number, or a Slider's value by its name.
+    pub fn get(&self, name: &str) -> Option<f32> {
+        if let Some(v) = self.clone().field(name).map(|v| *v) {
+            return Some(v);
         }
+        self.graph.nodes.values().find_map(|n| match n {
+            PNode::Slider { name: nm, value } if slider_name(nm) == name => Some(*value),
+            _ => None,
+        })
+    }
+
+    /// Set an owner number, or every Slider carrying the name.
+    pub fn set(&mut self, name: &str, v: f32) -> bool {
+        if let Some(f) = self.field(name) {
+            *f = v;
+            return true;
+        }
+        let mut hit = false;
+        for n in self.graph.nodes.values_mut() {
+            if let PNode::Slider { name: nm, value } = n {
+                if slider_name(nm) == name {
+                    *value = v;
+                    hit = true;
+                }
+            }
+        }
+        hit
+    }
+
+    /// The sim's origin frame (`start - preroll`): where samples begin.
+    pub fn origin(&self) -> i64 {
+        fin(self.start, -1e6, 1e6).floor() as i64 - fin(self.preroll, 0.0, 1e5).floor() as i64
+    }
+
+    /// The graph with every wired value socket resolved, and the sim
+    /// records to animate: (node, [(param, slider name)]) for each node a
+    /// SAMPLED Slider drives a sim parameter of. A sim parameter on a
+    /// sampled Slider takes its first sample here (so the static table
+    /// never moves with the playhead); a look parameter takes the Slider's
+    /// value now, which the app sets per frame.
+    fn resolved(&self) -> (ParticleGraph, BTreeMap<NodeId, Vec<(&'static str, String)>>) {
+        let mut g = self.graph.clone();
+        let mut anim: BTreeMap<NodeId, Vec<(&'static str, String)>> = BTreeMap::new();
+        for ((dst, port), src) in &self.graph.edges {
+            let Some(PNode::Slider { name, value }) = self.graph.nodes.get(src) else { continue };
+            let Some(node) = g.nodes.get_mut(dst) else { continue };
+            let Some(param) = node.socket_param(*port) else { continue };
+            let name = slider_name(name).to_string();
+            let look = matches!(node, PNode::Render(_));
+            let sampled = self.samples.get(&name).filter(|s| !s.is_empty() && !look);
+            let v = sampled.map_or(*value, |s| s[0]);
+            if let Some(p) = node.param_mut(param) {
+                *p = v;
+            }
+            if sampled.is_some() {
+                anim.entry(*dst).or_default().push((param, name));
+            }
+        }
+        (g, anim)
     }
 
     /// The frame being rendered, as a whole simulation step.
@@ -1234,6 +1578,7 @@ impl ParticlesParams {
                 Some(PNode::Force(_)) | Some(PNode::Render(_)) => g
                     .input_of(id, 0)
                     .map_or(0, |s| walk(g, emitters, s, memo, depth + 1)),
+                Some(PNode::Slider { .. }) => 0,
                 Some(PNode::Merge) => {
                     let a = g.input_of(id, 0).map_or(0, |s| walk(g, emitters, s, memo, depth + 1));
                     let b = g.input_of(id, 1).map_or(0, |s| walk(g, emitters, s, memo, depth + 1));
@@ -1264,7 +1609,9 @@ impl ParticlesParams {
                 break;
             }
             best = best.max(d);
-            for p in 0..2 {
+            // Stream inputs only: a value socket is not upstream flow.
+            let streams = g.nodes.get(&n).map_or(0, |x| x.streams());
+            for p in 0..streams {
                 if let Some(s) = g.input_of(n, p) {
                     stack.push((s, d + 1));
                 }
@@ -1283,20 +1630,24 @@ impl ParticlesParams {
     /// resolved to): only a Frame kill reads it.
     pub fn compile_in(&self, proxy: f32, format: (u32, u32)) -> Compiled {
         let (masks, emitters) = self.masks();
+        // Every value socket resolved (and which records animate).
+        let (g, anim_wires) = self.resolved();
         let quality = fin(self.quality, 0.01, 64.0);
         let salt = fin(self.seed, -1e6, 1e6).floor() as i64 as u32;
         let substeps = fin(self.substeps, 1.0, 8.0).round() as u32;
-        let origin = fin(self.start, -1e6, 1e6).floor() as i64 - fin(self.preroll, 0.0, 1e5).floor() as i64;
+        let origin = self.origin();
         let mut sim = vec![0.0f32; SIM_VEC4S * 4];
         let put = |sim: &mut Vec<f32>, vec4: usize, v: [f32; 4]| {
             sim[vec4 * 4..vec4 * 4 + 4].copy_from_slice(&v);
         };
-        let deg = |x: f32| fin(x, -1e5, 1e5).to_radians();
+        // Where each record went, to animate it: node -> (first vec4, how
+        // to pack it again).
+        let mut placed: BTreeMap<NodeId, (usize, Repack)> = BTreeMap::new();
 
         // Emitters: each owns a run of slots.
         let mut slots = 0u32;
         for (i, id) in emitters.iter().enumerate() {
-            let Some(PNode::Emit(e)) = self.graph.nodes.get(id) else { continue };
+            let Some(PNode::Emit(e)) = g.nodes.get(id) else { continue };
             let life = fin(e.life, 0.0, 1e5);
             let var = fin(e.life_var, 0.0, 1.0);
             let burst = (fin(e.burst, 0.0, 1e7) * quality).ceil();
@@ -1317,38 +1668,21 @@ impl ParticlesParams {
             };
             let period = if rate > 0.0 { (cap as f32 / rate).max(1e-3) } else { 1.0 };
             let first = fin(self.start, -1e6, 1e6).floor() + fin(e.burst_at, -1e5, 1e5).round();
-            let b = EMIT_BASE + i * EMIT_VEC4S;
-            put(&mut sim, b, [f32::from_bits(slots), f32::from_bits(cap), rate, period]);
-            put(&mut sim, b + 1, [
-                fin(e.center[0], -1e6, 1e6),
-                fin(e.center[1], -1e6, 1e6),
-                fin(e.size[0], 0.0, 1e6),
-                fin(e.size[1], 0.0, 1e6),
-            ]);
-            put(&mut sim, b + 2, [deg(e.angle), e.shape.code(), life, var]);
-            put(&mut sim, b + 3, [
-                fin(e.speed, -1e5, 1e5),
-                fin(e.speed_var, 0.0, 1.0),
-                deg(e.direction),
-                fin(e.spread, 0.0, 360.0).to_radians(),
-            ]);
-            put(&mut sim, b + 4, [
-                fin(e.normal, 0.0, 1.0),
-                fin(e.spots, 0.0, 4096.0).floor(),
-                fin(e.spot_size, 0.0, 1.0),
-                fin(e.clump, 0.0, 1.0),
-            ]);
             let seed = (fin(e.seed, -1e6, 1e6).floor() as i64 as u32)
                 .wrapping_mul(7919)
                 .wrapping_add(salt.wrapping_mul(104729))
                 .wrapping_add(i as u32 * 31);
-            put(&mut sim, b + 5, [f32::from_bits(seed), f32::from_bits(bn), first, every]);
+            let alloc = EmitAlloc { slots, cap, rate, period, bn, first, every, seed };
+            let b = EMIT_BASE + i * EMIT_VEC4S;
+            for (k, v) in emit_record(e, &alloc).iter().enumerate() {
+                put(&mut sim, b + k, *v);
+            }
+            placed.insert(*id, (b, Repack::Emit(alloc)));
             slots += cap;
         }
 
         // Forces, in flow order.
-        let mut forces: Vec<(usize, NodeId)> = self
-            .graph
+        let mut forces: Vec<(usize, NodeId)> = g
             .nodes
             .iter()
             .filter(|(id, n)| matches!(n, PNode::Force(_)) && masks.get(id).copied().unwrap_or(0) != 0)
@@ -1358,7 +1692,7 @@ impl ParticlesParams {
         forces.truncate(MAX_FORCES);
         let mut charges: Vec<[f32; 5]> = Vec::new();
         for (j, (_, id)) in forces.iter().enumerate() {
-            let Some(PNode::Force(force)) = self.graph.nodes.get(id) else { continue };
+            let Some(PNode::Force(force)) = g.nodes.get(id) else { continue };
             let f = &force.flat();
             let seed = (fin(f.seed, -1e6, 1e6).floor() as i64 as u32)
                 .wrapping_mul(7919)
@@ -1367,85 +1701,78 @@ impl ParticlesParams {
             if f.kind == ForceKind::FieldLines {
                 field_charges(f, seed, &mut charges);
             }
+            let ctx = ForceCtx { mask: masks[id], seed, c0, charges: charges.len() - c0, format };
             let b = FORCE_BASE + j * FORCE_VEC4S;
-            // Invert is a sign flip for the pushes that have a sign.
-            let flip = f.invert && matches!(f.kind, ForceKind::Radial | ForceKind::Vortex | ForceKind::Attractor);
-            put(&mut sim, b, [
-                f.kind.code(),
-                f32::from_bits(masks[id]),
-                fin(f.strength, -1e5, 1e5) * if flip { -1.0 } else { 1.0 },
-                fin(f.follow, 0.0, 1.0),
-            ]);
-            put(&mut sim, b + 1, [
-                fin(f.center[0], -1e6, 1e6),
-                fin(f.center[1], -1e6, 1e6),
-                if f.kind == ForceKind::FieldLines {
-                    if f.own_pair { 1.0 } else { 0.0 }
-                } else {
-                    deg(f.direction)
-                },
-                fin(f.radius, 0.0, 1e6),
-            ]);
-            let field = f.kind == ForceKind::FieldLines;
-            if f.kind == ForceKind::Kill {
-                // Kill's lanes: the region. b+1 = (centre, -, radius),
-                // b+2 = (box size | age), b+3 = (-, invert, -, shape).
-                let (w, h) = (format.0.max(1) as f32, format.1.max(1) as f32);
-                let (centre, size) = match f.kill_shape {
-                    KillShape::Frame => ([w * 0.5, h * 0.5], [w, h]),
-                    KillShape::Age => (f.center, [fin(f.age, 0.0, 1e6), 0.0]),
-                    _ => (f.center, f.size),
-                };
-                put(&mut sim, b + 1, [
-                    fin(centre[0], -1e6, 1e6),
-                    fin(centre[1], -1e6, 1e6),
-                    0.0,
-                    fin(f.radius, 0.0, 1e6),
-                ]);
-                put(&mut sim, b + 2, [fin(size[0], 0.0, 1e6), fin(size[1], 0.0, 1e6), 0.0, f32::from_bits(c0 as u32)]);
-                put(&mut sim, b + 3, [
-                    f32::from_bits(0),
-                    if f.invert { 1.0 } else { 0.0 },
-                    0.0,
-                    f.kill_shape.code(),
-                ]);
-                continue;
+            for (k, v) in force_record(f, &ctx).iter().enumerate() {
+                put(&mut sim, b + k, *v);
             }
-            put(&mut sim, b + 2, [
-                if field { fin(f.strands, 0.0, 4096.0).floor() } else { fin(f.scale, 1.0, 1e6) },
-                if field { fin(f.fan, 0.0, 180.0).to_radians() } else { fin(f.speed, -100.0, 100.0) },
-                f32::from_bits(seed),
-                f32::from_bits(c0 as u32),
-            ]);
-            put(&mut sim, b + 3, [
-                f32::from_bits((charges.len() - c0) as u32),
-                if field {
-                    fin(f.sphere, 0.0, 1.0)
-                } else if f.invert {
-                    1.0
-                } else {
-                    0.0
-                },
-                if f.both_ways { 1.0 } else { 0.0 },
-                if f.kind == ForceKind::FieldLines { fin(f.foot, 0.0, 1e4) } else { 0.0 },
-            ]);
+            placed.insert(*id, (b, Repack::Force(ctx)));
         }
         for (k, c) in charges.iter().enumerate() {
             put(&mut sim, CHARGE_BASE + 2 * k, [c[0], c[1], c[2], c[3]]);
             put(&mut sim, CHARGE_BASE + 2 * k + 1, [c[4], 0.0, 0.0, 0.0]);
         }
+
+        // Animated records: each packed again for every sampled frame,
+        // into one buffer the `animate` kernel copies from before a step.
+        // Layout: (row vec4s, -, -, -), a head per record (table vec4,
+        // count), then frames x row.
+        let mut heads: Vec<(usize, usize, NodeId)> = Vec::new();
+        for id in anim_wires.keys() {
+            if let Some((b, rp)) = placed.get(id) {
+                let n = match rp {
+                    Repack::Emit(_) => EMIT_VEC4S,
+                    Repack::Force(_) => FORCE_VEC4S,
+                };
+                heads.push((*b, n, *id));
+            }
+        }
+        let frames = heads
+            .iter()
+            .flat_map(|(_, _, id)| anim_wires[id].iter().map(|(_, nm)| self.samples.get(nm).map_or(0, |s| s.len())))
+            .max()
+            .unwrap_or(0)
+            .min(MAX_ANIM_FRAMES);
+        let mut anim: Vec<f32> = Vec::new();
+        if frames > 0 && !heads.is_empty() {
+            let row: usize = heads.iter().map(|h| h.1).sum();
+            anim.extend_from_slice(&[f32::from_bits(row as u32), 0.0, 0.0, 0.0]);
+            for (b, n, _) in &heads {
+                anim.extend_from_slice(&[f32::from_bits(*b as u32), f32::from_bits(*n as u32), 0.0, 0.0]);
+            }
+            for r in 0..frames {
+                for (_, _, id) in &heads {
+                    let mut node = g.nodes[id].clone();
+                    for (param, nm) in &anim_wires[id] {
+                        let sm = &self.samples[nm];
+                        if let Some(p) = node.param_mut(param) {
+                            *p = sm[r.min(sm.len() - 1)];
+                        }
+                    }
+                    let rec: Vec<[f32; 4]> = match (&node, &placed[id].1) {
+                        (PNode::Emit(e), Repack::Emit(a)) => emit_record(e, a).to_vec(),
+                        (PNode::Force(f), Repack::Force(c)) => force_record(&f.flat(), c).to_vec(),
+                        _ => Vec::new(),
+                    };
+                    for v in rec {
+                        anim.extend_from_slice(&v);
+                    }
+                }
+            }
+        }
+        let (nanim, nframes) = if anim.is_empty() { (0, 0) } else { (heads.len() as u32, frames as u32) };
         put(&mut sim, 0, [
             f32::from_bits(emitters.len() as u32),
             f32::from_bits(forces.len() as u32),
             f32::from_bits(slots),
             f32::from_bits(substeps),
         ]);
-        put(&mut sim, 1, [origin as f32, 1.0 / substeps as f32, 0.0, 0.0]);
-        let sim_hash = crate::diskcache::content_hash(&[bytemuck::cast_slice(&sim)]);
+        put(&mut sim, 1, [origin as f32, 1.0 / substeps as f32, f32::from_bits(nanim), f32::from_bits(nframes)]);
+        let sim_hash = crate::diskcache::content_hash(&[bytemuck::cast_slice(&sim), bytemuck::cast_slice(&anim)]);
 
         // Renders that have something to draw.
         let mut renders = Vec::new();
-        for (id, n) in &self.graph.nodes {
+        for (id, n) in &g.nodes {
             let PNode::Render(r) = n else { continue };
             let mask = masks.get(id).copied().unwrap_or(0);
             if mask == 0 || renders.len() >= MAX_RENDERS {
@@ -1502,8 +1829,118 @@ impl ParticlesParams {
             u[66] = fin(r.opacity, 0.0, 1.0);
             renders.push(u);
         }
-        Compiled { sim, sim_hash, renders, slots, origin, substeps }
+        Compiled { sim, sim_hash, renders, slots, origin, substeps, anim }
     }
+}
+
+/// Frames of animated records one node may hold (past the end the last
+/// holds).
+pub const MAX_ANIM_FRAMES: usize = 20_000;
+
+/// An emitter's slot run and schedule: fixed by the static compile, so a
+/// per-frame repack only moves what a socket can drive.
+#[derive(Clone, Copy)]
+struct EmitAlloc {
+    slots: u32,
+    cap: u32,
+    rate: f32,
+    period: f32,
+    bn: u32,
+    first: f32,
+    every: f32,
+    seed: u32,
+}
+
+/// A force record's context that no socket drives.
+#[derive(Clone, Copy)]
+struct ForceCtx {
+    mask: u32,
+    seed: u32,
+    c0: usize,
+    charges: usize,
+    format: (u32, u32),
+}
+
+/// How a placed record is packed again for a frame.
+enum Repack {
+    Emit(EmitAlloc),
+    Force(ForceCtx),
+}
+
+fn deg(x: f32) -> f32 {
+    fin(x, -1e5, 1e5).to_radians()
+}
+
+/// An emitter's table record.
+fn emit_record(e: &EmitParams, a: &EmitAlloc) -> [[f32; 4]; EMIT_VEC4S] {
+    [
+        [f32::from_bits(a.slots), f32::from_bits(a.cap), a.rate, a.period],
+        [fin(e.center[0], -1e6, 1e6), fin(e.center[1], -1e6, 1e6), fin(e.size[0], 0.0, 1e6), fin(e.size[1], 0.0, 1e6)],
+        [deg(e.angle), e.shape.code(), fin(e.life, 0.0, 1e5), fin(e.life_var, 0.0, 1.0)],
+        [fin(e.speed, -1e5, 1e5), fin(e.speed_var, 0.0, 1.0), deg(e.direction), fin(e.spread, 0.0, 360.0).to_radians()],
+        [fin(e.normal, 0.0, 1.0), fin(e.spots, 0.0, 4096.0).floor(), fin(e.spot_size, 0.0, 1.0), fin(e.clump, 0.0, 1.0)],
+        [f32::from_bits(a.seed), f32::from_bits(a.bn), a.first, a.every],
+    ]
+}
+
+/// A force's table record.
+fn force_record(f: &Flat, c: &ForceCtx) -> [[f32; 4]; FORCE_VEC4S] {
+    let field = f.kind == ForceKind::FieldLines;
+    // Invert is a sign flip for the pushes that have a sign.
+    let flip = f.invert && matches!(f.kind, ForceKind::Radial | ForceKind::Vortex | ForceKind::Attractor);
+    let head = [
+        f.kind.code(),
+        f32::from_bits(c.mask),
+        fin(f.strength, -1e5, 1e5) * if flip { -1.0 } else { 1.0 },
+        fin(f.follow, 0.0, 1.0),
+    ];
+    if f.kind == ForceKind::Kill {
+        // Kill's lanes: the region. b+1 = (centre, -, radius), b+2 = (box
+        // size | age), b+3 = (-, invert, -, shape).
+        let (w, h) = (c.format.0.max(1) as f32, c.format.1.max(1) as f32);
+        let (centre, size) = match f.kill_shape {
+            KillShape::Frame => ([w * 0.5, h * 0.5], [w, h]),
+            KillShape::Age => (f.center, [fin(f.age, 0.0, 1e6), 0.0]),
+            _ => (f.center, f.size),
+        };
+        return [
+            head,
+            [fin(centre[0], -1e6, 1e6), fin(centre[1], -1e6, 1e6), 0.0, fin(f.radius, 0.0, 1e6)],
+            [fin(size[0], 0.0, 1e6), fin(size[1], 0.0, 1e6), 0.0, f32::from_bits(c.c0 as u32)],
+            [f32::from_bits(0), if f.invert { 1.0 } else { 0.0 }, 0.0, f.kill_shape.code()],
+        ];
+    }
+    [
+        head,
+        [
+            fin(f.center[0], -1e6, 1e6),
+            fin(f.center[1], -1e6, 1e6),
+            if field {
+                if f.own_pair { 1.0 } else { 0.0 }
+            } else {
+                deg(f.direction)
+            },
+            fin(f.radius, 0.0, 1e6),
+        ],
+        [
+            if field { fin(f.strands, 0.0, 4096.0).floor() } else { fin(f.scale, 1.0, 1e6) },
+            if field { fin(f.fan, 0.0, 180.0).to_radians() } else { fin(f.speed, -100.0, 100.0) },
+            f32::from_bits(c.seed),
+            f32::from_bits(c.c0 as u32),
+        ],
+        [
+            f32::from_bits(c.charges as u32),
+            if field {
+                fin(f.sphere, 0.0, 1.0)
+            } else if f.invert {
+                1.0
+            } else {
+                0.0
+            },
+            if f.both_ways { 1.0 } else { 0.0 },
+            if field { fin(f.foot, 0.0, 1e4) } else { 0.0 },
+        ],
+    ]
 }
 
 /// Place a Field Lines force's poles: `pairs` ± pairs under the ring,
@@ -1697,7 +2134,7 @@ fn fountain() -> ParticleGraph {
                 spread: 25.0,
                 ..Default::default()
             }),
-            PNode::Force(Force::Gravity(Gravity { strength: 0.15, direction: -90.0 })),
+            PNode::Force(Force::Gravity(Gravity { strength: 0.15, direction: -90.0, ..Default::default() })),
             PNode::Force(Force::of(ForceKind::Drag)),
             PNode::Render(RenderParams { fade_in: 0.02, ..Default::default() }),
         ],
@@ -1728,7 +2165,7 @@ fn smoke() -> ParticleGraph {
                 follow: 1.0,
                 ..Default::default()
             })),
-            PNode::Force(Force::Drag(Drag { strength: 0.02 })),
+            PNode::Force(Force::Drag(Drag { strength: 0.02, ..Default::default() })),
             PNode::Render(RenderParams {
                 color: [0.7, 0.75, 0.8],
                 color_end: [0.2, 0.22, 0.25],
@@ -1760,7 +2197,7 @@ fn vortex() -> ParticleGraph {
             }),
             PNode::Force(Force::Vortex(Vortex { strength: 0.08, reach: 0.0, ..Default::default() })),
             PNode::Force(Force::Radial(Radial { strength: -0.05, reach: 0.0, ..Default::default() })),
-            PNode::Force(Force::Drag(Drag { strength: 0.03 })),
+            PNode::Force(Force::Drag(Drag { strength: 0.03, ..Default::default() })),
             PNode::Render(RenderParams {
                 color: [0.5, 0.8, 1.0],
                 color_end: [0.2, 0.3, 1.0],
@@ -2033,7 +2470,7 @@ mod tests {
     /// the reach; everything else is the new kind's defaults.
     #[test]
     fn a_kind_switch_carries_strength_centre_and_reach() {
-        let r = Force::Radial(Radial { strength: 0.7, center: [10.0, 20.0], reach: 300.0, pull: true });
+        let r = Force::Radial(Radial { strength: 0.7, center: [10.0, 20.0], reach: 300.0, pull: true, ..Default::default() });
         let Force::Attractor(a) = r.convert(ForceKind::Attractor) else { panic!() };
         assert_eq!((a.strength, a.center, a.reach, a.core, a.push), (0.7, [10.0, 20.0], 300.0, 40.0, false));
         let Force::Kill(k) = r.convert(ForceKind::Kill) else { panic!() };
@@ -2050,7 +2487,7 @@ mod tests {
     fn the_old_flat_force_shape_still_loads() {
         let old = r#"{"Force": {"kind": "Radial", "strength": -0.3, "center": [1.0, 2.0], "radius": 50.0, "invert": true}}"#;
         let n: PNode = serde_json::from_str(old).unwrap();
-        assert_eq!(n, PNode::Force(Force::Radial(Radial { strength: -0.3, center: [1.0, 2.0], reach: 50.0, pull: true })));
+        assert_eq!(n, PNode::Force(Force::Radial(Radial { strength: -0.3, center: [1.0, 2.0], reach: 50.0, pull: true, ..Default::default() })));
         let n: PNode = serde_json::from_str(r#"{"Force": {"kind": "Kill", "kill_shape": "Frame"}}"#).unwrap();
         let PNode::Force(Force::Kill(k)) = n else { panic!() };
         assert_eq!((k.shape, k.radius), (KillShape::Frame, 300.0));
@@ -2085,9 +2522,65 @@ mod tests {
                 PNode::Emit(e) => assert_eq!(e.center, [10.0, 20.0]),
                 PNode::Force(f) => assert!(f.center_mut().is_none_or(|c| *c == [10.0, 20.0])),
                 PNode::Render(r) => assert_eq!(r.disc_center, [10.0, 20.0]),
-                PNode::Merge => {}
+                PNode::Merge | PNode::Slider { .. } => {}
             }
         }
+    }
+
+    /// A Slider wired into a value socket drives that parameter; the
+    /// socket list keeps its places when one goes; an animated Slider on
+    /// a sim parameter packs a record a frame and the static table never
+    /// moves with its current value.
+    #[test]
+    fn a_slider_drives_a_socket_and_animates_through_the_table() {
+        let mut b = Builder::new();
+        let e = b.add(PNode::Emit(EmitParams::default()), [0.0, 0.0]);
+        let mut grav = PNode::Force(Force::of(ForceKind::Gravity));
+        assert!(grav.expose("direction") && grav.expose("strength"));
+        assert!(!grav.expose("strength"), "once");
+        assert!(!grav.expose("nope"));
+        assert_eq!(grav.inputs(), vec!["particles", "direction", "strength"]);
+        let f = b.add(grav, [0.0, 100.0]);
+        let s = b.add(PNode::Slider { name: "g".into(), value: 0.7 }, [100.0, 100.0]);
+        let r = b.add(PNode::Render(RenderParams::default()), [0.0, 200.0]);
+        b.wire(e, f, 0);
+        b.wire(s, f, 2); // strength
+        b.wire(f, r, 0);
+        let mut p = with(b.g);
+        assert_eq!(p.slider_names(), vec!["g".to_string()]);
+        assert_eq!(p.get("g"), Some(0.7));
+        let c = p.compile(1.0);
+        assert_eq!(c.sim[FORCE_BASE * 4 + 2], 0.7, "the slider drives strength");
+        assert!(c.anim.is_empty());
+        // Taking "direction" away keeps strength on socket 2.
+        if let Some(n) = p.graph.nodes.get_mut(&f) {
+            n.unexpose("direction");
+            assert_eq!(n.inputs(), vec!["particles", "-", "strength"]);
+        }
+        assert_eq!(p.compile(1.0).sim[FORCE_BASE * 4 + 2], 0.7);
+        // Sampled: a record a frame, the first in the static table.
+        p.samples.insert("g".into(), vec![0.0, 0.25, 0.5]);
+        let c = p.compile(1.0);
+        assert_eq!(c.sim[FORCE_BASE * 4 + 2], 0.0);
+        assert_eq!(c.sim[4 + 2].to_bits(), 1, "one animated record");
+        assert_eq!(c.sim[4 + 3].to_bits(), 3, "three frames");
+        let row = FORCE_VEC4S;
+        let at = |k: usize| c.anim[(2 + k * row) * 4 + 2];
+        assert_eq!((at(0), at(1), at(2)), (0.0, 0.25, 0.5));
+        // The slider's value now (which the app sets per frame) does not
+        // touch the sim.
+        p.set("g", 9.0);
+        assert_eq!(p.compile(1.0).sim_hash, c.sim_hash);
+        // A Render's look follows the value now instead.
+        if let Some(n) = p.graph.nodes.get_mut(&r) {
+            n.expose("brightness");
+        }
+        b = Builder { g: p.graph.clone() };
+        b.wire(s, r, 1);
+        let p2 = ParticlesParams { graph: b.g, ..p.clone() };
+        let c2 = p2.compile(1.0);
+        assert_eq!(c2.sim_hash, c.sim_hash);
+        assert!((c2.renders[0][7] - 9.0 * 0.02).abs() < 1e-6);
     }
 
     #[test]

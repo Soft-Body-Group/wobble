@@ -26,8 +26,44 @@ pub fn chan(name: &str) -> Channel {
     Channel::Custom(anim::intern(&format!("{PREFIX}{name}")))
 }
 
-pub fn dyn_channels() -> Vec<Channel> {
-    ParticlesParams::names().iter().map(|n| chan(n)).collect()
+/// The owner's numbers, then its graph's Sliders, all `particles.<name>`.
+pub fn dyn_channels(p: &ParticlesParams) -> Vec<Channel> {
+    let mut v: Vec<Channel> = ParticlesParams::names().iter().map(|n| chan(n)).collect();
+    v.extend(p.slider_names().iter().map(|n| chan(n)));
+    v
+}
+
+/// The comp's last frame, kept by the app: how far an animated Slider is
+/// sampled (with the playhead and the curve's last key), so the samples —
+/// and the sim's hash — do not move frame to frame.
+pub static COMP_END: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// Sample every keyed Slider channel a frame each from the sim's origin
+/// into `p.samples`, for the step kernel to read per frame. Done where the
+/// engine graph is built (the TimeRemap precedent): a sim cannot ask for
+/// a curve at a frame it is simulating. The end is rounded up to 256
+/// frames so a playhead past the comp re-samples rarely.
+pub fn sample_sliders(p: &mut ParticlesParams, anim: &std::collections::BTreeMap<Channel, anim::AnimCurve>, t: Option<f32>) {
+    p.samples.clear();
+    let names = p.slider_names();
+    if names.is_empty() {
+        return;
+    }
+    let origin = p.origin();
+    for name in names {
+        let Some(c) = anim.get(&chan(&name)).filter(|c| !c.keys.is_empty() || c.noise.is_some()) else { continue };
+        let last_key = c.keys.iter().map(|k| k.frame as i64).max().unwrap_or(origin);
+        let want = COMP_END
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .max(t.map_or(0, |t| t.ceil() as i64))
+            .max(last_key)
+            .max(origin + 1);
+        let end = origin + ((want - origin) + 255) / 256 * 256;
+        let n = (end - origin + 1).clamp(1, engine::nodes::particles::MAX_ANIM_FRAMES as i64);
+        let now = p.get(&name).unwrap_or(0.0);
+        let v: Vec<f32> = (0..n).map(|k| c.eval_at((origin + k) as f32).unwrap_or(now)).collect();
+        p.samples.insert(name, v);
+    }
 }
 
 pub fn get(p: &ParticlesParams, ch: Channel) -> Option<f32> {
@@ -132,6 +168,20 @@ pub fn panel(ui: &mut egui::Ui, rcx: &mut RowCtx, p: &mut ParticlesParams) -> Op
     row!("quality", p.quality, 0.1, 8.0, "quality");
     row!("seed", p.seed, 0.0, 100.0, "seed");
     row!("alpha", p.alpha, 0.0, 20.0, "alpha");
+    // The graph's Sliders: this node's channels, so they key here.
+    let sliders = p.slider_names();
+    if !sliders.is_empty() {
+        ui.separator();
+    }
+    for name in sliders {
+        let mut v = p.get(&name).unwrap_or(0.0);
+        let before = v;
+        let hi = (v.abs() * 2.0).max(4.0);
+        take(widgets::slider(ui, rcx, &name, &mut v, -hi, hi, &[chan(&name)]));
+        if v != before {
+            p.set(&name, v);
+        }
+    }
     let c = p.compile(1.0);
     ui.weak(format!(
         "{} slots · {} draw{} · open it (↩) to edit the emitters, forces and renders",
@@ -320,7 +370,51 @@ pub fn node_panel(ui: &mut egui::Ui, rcx: &mut RowCtx, node: u64, n: &mut PNode,
             ui.weak("joins two streams: the forces after it act on both");
         }
         PNode::Render(r) => render_panel(ui, rcx, r, working),
+        PNode::Slider { name, value } => {
+            ui.horizontal(|ui| {
+                ui.add_sized([widgets::LABEL_W, 16.0], egui::Label::new(egui::RichText::new("name").small()));
+                ui.add(egui::TextEdit::singleline(name).desired_width(140.0));
+            });
+            row!("value", *value, -10.0, 10.0);
+            let shown = engine::nodes::particles::slider_name(name).to_string();
+            ui.weak(format!("the Particles node's channel particles.{shown}: key it on that node's panel"));
+            ui.weak("wire it into a value socket (add one on any emitter, force or render)");
+            ui.weak("animated, a force or emitter number is read per frame: no re-simulation as it plays");
+        }
     }
+    sockets_row(ui, node, n);
+}
+
+/// A node's value sockets: add one for a parameter a Slider should drive,
+/// or take one away (its place stays, so the other wires hold).
+fn sockets_row(ui: &mut egui::Ui, node: u64, n: &mut PNode) {
+    let params = n.params();
+    if params.is_empty() {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.add_sized([widgets::LABEL_W, 16.0], egui::Label::new(egui::RichText::new("sockets").small()));
+        let free: Vec<&str> = params.iter().copied().filter(|p| !n.sockets().iter().any(|s| s == p)).collect();
+        if !free.is_empty() {
+            let mut pick: Option<&str> = None;
+            egui::ComboBox::from_id_salt(("psockets", node)).selected_text("+ drive with a slider").show_ui(ui, |ui| {
+                for p in &free {
+                    if ui.selectable_label(false, *p).clicked() {
+                        pick = Some(p);
+                    }
+                }
+            });
+            if let Some(p) = pick {
+                n.expose(p);
+            }
+        }
+        let shown: Vec<String> = n.sockets().iter().filter(|s| !s.is_empty()).cloned().collect();
+        for s in shown {
+            if ui.small_button(format!("x {s}")).on_hover_text("take this socket away").clicked() {
+                n.unexpose(&s);
+            }
+        }
+    });
 }
 
 fn emit_panel(ui: &mut egui::Ui, rcx: &mut RowCtx, node: u64, e: &mut EmitParams) {
@@ -564,11 +658,51 @@ mod tests {
     #[test]
     fn every_channel_reads_back_what_it_set() {
         let mut p = ParticlesParams::default();
-        for (i, ch) in dyn_channels().into_iter().enumerate() {
+        for (i, ch) in dyn_channels(&p.clone()).into_iter().enumerate() {
             let v = 0.5 + i as f32;
             set(&mut p, ch, v);
             assert_eq!(get(&p, ch), Some(v));
         }
+    }
+
+    /// A keyed Slider is sampled a frame each from the sim's origin, out
+    /// past the comp's end, and the samples do not move with the playhead
+    /// (so the sim does not re-simulate as it plays); it is a channel of
+    /// the owner, read and written by name.
+    #[test]
+    fn a_keyed_slider_is_sampled_from_the_origin() {
+        use engine::nodes::particles::Force;
+        let mut g = (PRESETS[0].build)();
+        let gid = *g.nodes.iter().find(|(_, n)| matches!(n, PNode::Force(Force::Gravity(_)))).unwrap().0;
+        g.nodes.get_mut(&gid).unwrap().expose("strength");
+        let s = g.next_id;
+        g.next_id += 1;
+        g.nodes.insert(s, PNode::Slider { name: "pull".into(), value: 0.1 });
+        g.edges.insert((gid, 1), s);
+        let mut p = ParticlesParams { graph: g, start: 1.0, preroll: 10.0, ..Default::default() };
+        assert!(dyn_channels(&p).contains(&chan("pull")));
+        set(&mut p, chan("pull"), 0.4);
+        assert_eq!(get(&p, chan("pull")), Some(0.4));
+        let mut anim = std::collections::BTreeMap::new();
+        let mut c = anim::AnimCurve::default();
+        c.set_key(1u64, 0.0);
+        c.set_key(50u64, 1.0);
+        anim.insert(chan("pull"), c);
+        COMP_END.store(100, std::sync::atomic::Ordering::Relaxed);
+        sample_sliders(&mut p, &anim, Some(20.0));
+        let sm = p.samples["pull"].clone();
+        assert_eq!(p.origin(), -9);
+        assert!(sm.len() >= 110, "origin to past the comp end: {}", sm.len());
+        assert_eq!(sm[(1 - p.origin()) as usize], 0.0);
+        assert_eq!(sm[(50 - p.origin()) as usize], 1.0);
+        let h = p.compile(1.0).sim_hash;
+        assert!(!p.compile(1.0).anim.is_empty());
+        sample_sliders(&mut p, &anim, Some(70.0));
+        assert_eq!(p.samples["pull"], sm, "the playhead does not move the samples");
+        assert_eq!(p.compile(1.0).sim_hash, h);
+        // An unkeyed Slider is just its value.
+        sample_sliders(&mut p, &Default::default(), Some(20.0));
+        assert!(p.samples.is_empty() && p.compile(1.0).anim.is_empty());
     }
 
     #[test]

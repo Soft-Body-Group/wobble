@@ -2166,8 +2166,8 @@ pub fn channels_for(kind: &NodeKind) -> Vec<Channel> {
         v.extend(crate::nodes::contrast::dyn_channels());
     }
     // A Particles node's own numbers, as `particles.<name>`.
-    if let NodeKind::Particles(_) = kind {
-        v.extend(crate::nodes::particles::dyn_channels());
+    if let NodeKind::Particles(p) = kind {
+        v.extend(crate::nodes::particles::dyn_channels(p));
     }
     // A Plasma's numbers, as `plasma.<name>` (`nodes::plasma`).
     if let NodeKind::Plasma(_) = kind {

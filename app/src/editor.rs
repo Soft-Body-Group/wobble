@@ -1037,6 +1037,8 @@ pub fn node_catalog() -> Vec<NodeEntry> {
         e(Particles, "Turbulence", false, |_| particle_of("Turbulence")),
         e(Particles, "Field Lines", false, |_| particle_of("Field Lines")),
         e(Particles, "Kill", false, |_| particle_of("Kill")),
+        e(Particles, "Attractor", false, |_| particle_of("Attractor")),
+        e(Particles, "Slider", false, |_| particle_of("Slider")),
         e(Particles, "Merge", false, |_| particle_of("Merge")),
         e(Particles, "Render", false, |_| particle_of("Render")),
         // --- transform --------------------------------------------------

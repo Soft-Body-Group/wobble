@@ -1428,9 +1428,11 @@ impl EditorGraph {
             if let NodeKind::Model3D(p) = &mut kind {
                 p.frame = t.unwrap_or(0.0);
             }
-            // A Particles node simulates up to the frame.
+            // A Particles node simulates up to the frame, reading its keyed
+            // Sliders a frame each from samples taken here.
             if let NodeKind::Particles(p) = &mut kind {
                 p.time = t.unwrap_or(0.0);
+                crate::nodes::particles::sample_sliders(p, &n.anim, t);
             }
             // A Text's wiggles run on the clock, and a String wired into
             // its words port says what it says.

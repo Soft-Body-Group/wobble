@@ -561,6 +561,47 @@ fn a_bounded_catch_up_holds_the_picture_and_lands_on_the_same_frame() {
     assert_eq!(c.particles_pending(), None);
 }
 
+/// A Slider keyed over time drives Gravity per frame from the sampled
+/// table: no pull until frame 30, then a strong one. Up to 30 the picture
+/// is the gravity-free one; after it differs; and a jump still lands on
+/// the played frame.
+#[test]
+fn an_animated_slider_drives_a_force_per_frame() {
+    let Some(ctx) = ctx() else { return };
+    let params = |samples: Option<Vec<f32>>| {
+        let mut p = fountain(W, H);
+        // The fountain's gravity (node 2) on a slider; drag (3) left alone.
+        if let Some(n) = p.graph.nodes.get_mut(&2) {
+            n.expose("strength");
+        }
+        let s = p.graph.next_id;
+        p.graph.next_id += 1;
+        p.graph.nodes.insert(s, PNode::Slider { name: "g".into(), value: 0.0 });
+        p.graph.edges.insert((2, 1), s);
+        if let Some(v) = samples {
+            p.samples.insert("g".into(), v);
+        }
+        p
+    };
+    let keyed: Vec<f32> = (0..=80).map(|f| if f < 30 { 0.0 } else { 0.6 }).collect();
+    let still = alone(params(None), W, H);
+    let moving = alone(params(Some(keyed)), W, H);
+    let mut a = Compositor::new(ctx.device.clone(), ctx.queue.clone(), 1);
+    let mut b = Compositor::new(ctx.device.clone(), ctx.queue.clone(), 1);
+    // Frame f is stepped with sample f - origin: 29 is the last without.
+    let s29 = frame(&ctx, &mut a, &at(still.clone(), 29.0), W, H);
+    let m29 = frame(&ctx, &mut b, &at(moving.clone(), 29.0), W, H);
+    assert!(s29 == m29, "no pull before frame 30");
+    let s60 = frame(&ctx, &mut a, &at(still, 60.0), W, H);
+    let mut played = Vec::new();
+    for t in 30..=60 {
+        played = frame(&ctx, &mut b, &at(moving.clone(), t as f32), W, H);
+    }
+    assert!(s60 != played, "pulled after frame 30");
+    let mut cold = Compositor::new(ctx.device.clone(), ctx.queue.clone(), 1);
+    assert!(frame(&ctx, &mut cold, &at(moving, 60.0), W, H) == played, "a jump lands on the played frame");
+}
+
 /// Every preset at frame 90 of a 1920x1080 canvas, for a look.
 #[test]
 #[ignore]
