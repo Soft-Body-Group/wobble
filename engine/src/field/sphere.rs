@@ -233,7 +233,15 @@ fn voronoi3(p: [f32; 3], jit: f32, seed: u32, mode: f32, t: f32) -> f32 {
 /// [`super::eval_cpu`] on the sphere: the graph at the 3D point `p`.
 pub fn eval_cpu(g: &FieldGraph, p: [f32; 3], scale: f32, seed: f32, phase: f32, mask: f32) -> f32 {
     let Some(out) = g.output() else { return 0.0 };
-    Walk { g, scale, phase, mask }.node(out, p, seed, 0)
+    Walk { g, scale, phase, mask, volume: false }.node(out, p, seed, 0)
+}
+
+/// The graph at a point of a POSITION pass ([`Space::Volume`]): the
+/// generators as on the sphere, a drawn node at the point's x and y, a curl
+/// turning in the xy plane.
+pub fn eval_volume(g: &FieldGraph, p: [f32; 3], seed: f32, phase: f32, mask: f32) -> f32 {
+    let Some(out) = g.output() else { return 0.0 };
+    Walk { g, scale: 1.0, phase, mask, volume: true }.node(out, p, seed, 0)
 }
 
 struct Walk<'a> {
@@ -241,6 +249,7 @@ struct Walk<'a> {
     scale: f32,
     phase: f32,
     mask: f32,
+    volume: bool,
 }
 
 impl Walk<'_> {
@@ -265,7 +274,8 @@ impl Walk<'_> {
                 let su = arg(7, uniform);
                 let sx = (arg(0, scale[0]) * su).abs().max(1e-5);
                 let sy = (arg(1, scale[1]) * su).abs().max(1e-5);
-                let q = [(p[0] + arg(2, offset[0])) / sx, (p[1] + arg(3, offset[1])) / sy, p[2] / sx];
+                let pc = [arg(8, p[0]), arg(9, p[1]), p[2]];
+                let q = [(pc[0] + arg(2, offset[0])) / sx, (pc[1] + arg(3, offset[1])) / sy, pc[2] / sx];
                 let q = [0, 1, 2].map(|a| q[a] + SHIFT[a]);
                 let (lac, gn) = (arg(4, lacunarity), arg(5, gain));
                 let seed = (arg(6, seed) + sd).max(0.0) as u32;
@@ -279,7 +289,8 @@ impl Walk<'_> {
                 let sx = arg(0, scale[0]).abs().max(1e-5);
                 let sy = arg(1, scale[1]).abs().max(1e-5);
                 let seed = (arg(3, seed) + sd).max(0.0) as u32;
-                let q = [p[0] / sx, p[1] / sy, p[2] / sx];
+                let pc = [arg(4, p[0]), arg(5, p[1]), p[2]];
+                let q = [pc[0] / sx, pc[1] / sy, pc[2] / sx];
                 voronoi3(q, arg(2, jitter), seed, mode.code(), self.phase * speed)
             }
             FieldNode::Warp { mode: WarpMode::Offset, amount } => {
@@ -298,12 +309,12 @@ impl Walk<'_> {
                     };
                     (at(e) - at(-e)) / (2.0 * e)
                 });
-                let n = dir(p);
-                let c = [
-                    g[1] * n[2] - g[2] * n[1],
-                    g[2] * n[0] - g[0] * n[2],
-                    g[0] * n[1] - g[1] * n[0],
-                ];
+                let c = if self.volume {
+                    [g[1], -g[0], 0.0]
+                } else {
+                    let n = dir(p);
+                    [g[1] * n[2] - g[2] * n[1], g[2] * n[0] - g[0] * n[2], g[0] * n[1] - g[1] * n[0]]
+                };
                 wired(0, [0, 1, 2].map(|a| p[a] + c[a] * amt), sd).unwrap_or(0.0)
             }
             FieldNode::Gradient { axis, step } => {
@@ -315,9 +326,20 @@ impl Walk<'_> {
                 };
                 (at(e) - at(-e)) / (2.0 * e)
             }
+            // The point's x and y turned, its z kept.
+            FieldNode::Xform { mode, .. } => {
+                let c = [arg(1, f.unwired(1)), arg(2, f.unwired(2))];
+                let a = arg(3, f.unwired(3));
+                let b = if mode.params().len() > 1 { arg(4, f.unwired(4)) } else { 0.0 };
+                let q = xform_cpu([p[0], p[1]], c, a, b, mode);
+                wired(0, [q[0], q[1], p[2]], sd).unwrap_or(0.0)
+            }
             // Pointwise, or drawn on the picture: the flat arithmetic, with
-            // the sources asked at the sphere point. None of these moves it.
-            _ => eval_one(f, to_flat(p, self.scale), sd, self.phase, self.mask, &mut |i, _, s| wired(i, p, s)),
+            // the sources asked at the 3D point. None of these moves it.
+            _ => {
+                let flat = if self.volume { [p[0], p[1]] } else { to_flat(p, self.scale) };
+                eval_one(f, flat, sd, self.phase, self.mask, &mut |i, _, s| wired(i, p, s))
+            }
         }
     }
 }

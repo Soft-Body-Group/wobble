@@ -248,6 +248,33 @@ pub(crate) fn panel(
                 "the x and y inputs offset the source"
             });
         }
+        FieldNode::Xform { mode, center, angle, scale, polar, period } => {
+            egui::ComboBox::from_id_salt(("fld-xform", node))
+                .selected_text(mode.name())
+                .show_ui(ui, |ui| {
+                    for m in XformMode::ALL {
+                        ui.selectable_value(mode, m, m.name());
+                    }
+                });
+            row(ui, rcx, "centre x", &mut center[0], -1.0, 2.0, Some(1));
+            row(ui, rcx, "centre y", &mut center[1], -1.0, 2.0, Some(2));
+            match *mode {
+                XformMode::Rotate => row(ui, rcx, "angle", angle, -180.0, 180.0, Some(3)),
+                XformMode::Scale => {
+                    row(ui, rcx, "scale x", &mut scale[0], 0.01, 8.0, Some(3));
+                    row(ui, rcx, "scale y", &mut scale[1], 0.01, 8.0, Some(4));
+                }
+                XformMode::Polar | XformMode::Cartesian => {
+                    row(ui, rcx, "spokes", &mut polar[0], 0.0, 16.0, Some(3));
+                    row(ui, rcx, "radius", &mut polar[1], 0.0, 8.0, Some(4));
+                }
+                XformMode::Tile | XformMode::Mirror => {
+                    row(ui, rcx, "period x", &mut period[0], 0.001, 1.0, Some(3));
+                    row(ui, rcx, "period y", &mut period[1], 0.001, 1.0, Some(4));
+                }
+            }
+            ui.weak("moves where the field above it is read");
+        }
         FieldNode::Seed { shift } => {
             row(ui, rcx, "shift", shift, 0.0, 256.0, Some(1));
             ui.weak("reseeds everything above it");

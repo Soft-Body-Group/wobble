@@ -945,6 +945,16 @@ pub fn node_catalog() -> Vec<NodeEntry> {
                 amount: 0.2,
             })
         }),
+        e(FieldWarp, "Transform", false, |_| {
+            NodeKind::Field(fld::FieldNode::Xform {
+                mode: fld::XformMode::Rotate,
+                center: [0.5, 0.25],
+                angle: 30.0,
+                scale: [1.0, 1.0],
+                polar: [1.0, 1.0],
+                period: [0.25, 0.25],
+            })
+        }),
         e(FieldWarp, "Seed", false, |_| {
             NodeKind::Field(fld::FieldNode::Seed { shift: 17.0 })
         }),

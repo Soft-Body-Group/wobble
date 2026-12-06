@@ -563,6 +563,96 @@ impl WarpMode {
     }
 }
 
+/// What a Transform field node does to the coordinate it hands upstream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum XformMode {
+    /// The source turned about the centre by `angle` degrees.
+    #[default]
+    Rotate,
+    /// The source scaled about the centre (2 = twice as big).
+    Scale,
+    /// The source's x laid round the centre (one turn = `spokes` units of
+    /// x) and its y out along the radius: stripes become rings or spokes.
+    Polar,
+    /// The inverse: a picture made round the centre unrolled into a strip.
+    Cartesian,
+    /// The source's cell from the centre, `period` big, repeated.
+    Tile,
+    /// The same, every other cell mirrored, so the repeat has no seam.
+    Mirror,
+}
+
+impl XformMode {
+    pub const ALL: [XformMode; 6] = [
+        XformMode::Rotate,
+        XformMode::Scale,
+        XformMode::Polar,
+        XformMode::Cartesian,
+        XformMode::Tile,
+        XformMode::Mirror,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            XformMode::Rotate => "rotate",
+            XformMode::Scale => "scale",
+            XformMode::Polar => "polar",
+            XformMode::Cartesian => "cartesian",
+            XformMode::Tile => "tile",
+            XformMode::Mirror => "mirror",
+        }
+    }
+    /// The mode's own sockets (3, 4).
+    pub fn params(self) -> &'static [&'static str] {
+        match self {
+            XformMode::Rotate => &["angle"],
+            XformMode::Scale => &["scale x", "scale y"],
+            XformMode::Polar | XformMode::Cartesian => &["spokes", "radius"],
+            XformMode::Tile | XformMode::Mirror => &["period x", "period y"],
+        }
+    }
+    fn code(self) -> f32 {
+        self as u32 as f32
+    }
+}
+
+/// `nzf_xform` in the shader: the point a Transform's source is read at.
+pub fn xform_cpu(p: [f32; 2], c: [f32; 2], a: f32, b: f32, mode: XformMode) -> [f32; 2] {
+    let d = [p[0] - c[0], p[1] - c[1]];
+    let tau = std::f32::consts::TAU;
+    let g = |x: f32| if x.abs() < 1e-5 { 1e-5f32.copysign(x) } else { x };
+    match mode {
+        XformMode::Rotate => {
+            let (sn, cs) = a.to_radians().sin_cos();
+            [c[0] + cs * d[0] + sn * d[1], c[1] - sn * d[0] + cs * d[1]]
+        }
+        XformMode::Scale => [c[0] + d[0] / g(a), c[1] + d[1] / g(b)],
+        XformMode::Polar => {
+            let th = d[1].atan2(d[0]) / tau + 0.5;
+            [th * a, (d[0] * d[0] + d[1] * d[1]).sqrt() * b]
+        }
+        XformMode::Cartesian => {
+            let th = (p[0] / g(a) - 0.5) * tau;
+            let r = p[1] / g(b);
+            [c[0] + r * th.cos(), c[1] + r * th.sin()]
+        }
+        XformMode::Tile | XformMode::Mirror => {
+            let per = [a.abs().max(1e-5), b.abs().max(1e-5)];
+            let f = |i: usize| {
+                let t = d[i] / per[i];
+                let u = if mode == XformMode::Tile {
+                    t - t.floor()
+                } else {
+                    let h = t * 0.5;
+                    1.0 - ((h - h.floor()) * 2.0 - 1.0).abs()
+                };
+                c[i] + u * per[i]
+            };
+            [f(0), f(1)]
+        }
+    }
+}
+
 /// One node of a noise graph.
 ///
 /// Every numeric field here is a LITERAL that an input can override: wire a
@@ -639,6 +729,20 @@ pub enum FieldNode {
     /// Shifts the seed handed to everything above it, so one sub-graph can
     /// be reused as several uncorrelated ones.
     Seed { shift: f32 },
+    /// Rewrites the coordinate its source is sampled at, like a Warp but by
+    /// a rule: rotate, scale, polar <-> cartesian, tile, mirror. Sockets
+    /// are field 0, centre x 1, centre y 2, then the mode's own one or two
+    /// (3, 4) — each mode keeps its own numbers, so flipping it loses none.
+    Xform {
+        mode: XformMode,
+        center: [f32; 2],
+        /// Degrees.
+        angle: f32,
+        scale: [f32; 2],
+        /// (spokes, radius scale) for polar and cartesian.
+        polar: [f32; 2],
+        period: [f32; 2],
+    },
     /// Finite-difference derivative of its input.
     Gradient { axis: Axis, step: f32 },
     /// A roto drawn IN the field graph: a closed spline, 1 inside and 0
@@ -745,6 +849,7 @@ impl FieldNode {
             FieldNode::Remap { .. } => "Remap",
             FieldNode::Warp { .. } => "Warp",
             FieldNode::Seed { .. } => "Seed",
+            FieldNode::Xform { .. } => "Transform",
             FieldNode::Gradient { .. } => "Gradient",
             FieldNode::Output => "Output",
             FieldNode::MaskIn => "Mask",
@@ -771,10 +876,19 @@ impl FieldNode {
                 fi("gain", 5),
                 fi("seed", 6),
                 fi("scale", 10),
+                // Coordinates: wired, they replace the pixel's x / y where
+                // the noise is sampled. No literal (slot 11 is unused).
+                fi("x", 11),
+                fi("y", 11),
             ],
-            FieldNode::Voronoi { .. } => {
-                vec![fi("scale x", 0), fi("scale y", 1), fi("jitter", 2), fi("seed", 3)]
-            }
+            FieldNode::Voronoi { .. } => vec![
+                fi("scale x", 0),
+                fi("scale y", 1),
+                fi("jitter", 2),
+                fi("seed", 3),
+                fi("x", 6),
+                fi("y", 7),
+            ],
             // Header 0 is the outline's counts; the literals live in header
             // 1 (lanes 4..6), points and feathers after.
             FieldNode::Spline { .. } => {
@@ -801,6 +915,13 @@ impl FieldNode {
                 WarpMode::Curl => vec![fi("field", 0), fi("potential", 1), fi("amount", 3)],
             },
             FieldNode::Seed { .. } => vec![fi("field", 0), fi("shift", 1)],
+            FieldNode::Xform { mode, .. } => {
+                let mut v = vec![fi("field", 0), fi("centre x", 0), fi("centre y", 1)];
+                for (i, n) in mode.params().iter().enumerate() {
+                    v.push(fi(n, 2 + i));
+                }
+                v
+            }
             FieldNode::Gradient { .. } => vec![fi("field", 0)],
             FieldNode::Output => vec![fi("field", 0)],
         }
@@ -841,6 +962,12 @@ impl FieldNode {
             (FieldNode::Mix { t, .. }, 2) => *t,
             (FieldNode::Warp { amount, .. }, WARP_AMOUNT) => *amount,
             (FieldNode::Seed { shift }, 1) => *shift,
+            (FieldNode::Xform { center, .. }, 1) => center[0],
+            (FieldNode::Xform { center, .. }, 2) => center[1],
+            (FieldNode::Xform { mode: XformMode::Rotate, angle, .. }, 3) => *angle,
+            (FieldNode::Xform { mode: XformMode::Scale, scale, .. }, i @ 3..=4) => scale[i - 3],
+            (FieldNode::Xform { mode: XformMode::Polar | XformMode::Cartesian, polar, .. }, i @ 3..=4) => polar[i - 3],
+            (FieldNode::Xform { mode: XformMode::Tile | XformMode::Mirror, period, .. }, i @ 3..=4) => period[i - 3],
             _ => return None,
         })
     }
@@ -875,6 +1002,12 @@ impl FieldNode {
             (FieldNode::Mix { t, .. }, 2) => t,
             (FieldNode::Warp { amount, .. }, WARP_AMOUNT) => amount,
             (FieldNode::Seed { shift }, 1) => shift,
+            (FieldNode::Xform { center, .. }, 1) => &mut center[0],
+            (FieldNode::Xform { center, .. }, 2) => &mut center[1],
+            (FieldNode::Xform { mode: XformMode::Rotate, angle, .. }, 3) => angle,
+            (FieldNode::Xform { mode: XformMode::Scale, scale, .. }, i @ 3..=4) => &mut scale[i - 3],
+            (FieldNode::Xform { mode: XformMode::Polar | XformMode::Cartesian, polar, .. }, i @ 3..=4) => &mut polar[i - 3],
+            (FieldNode::Xform { mode: XformMode::Tile | XformMode::Mirror, period, .. }, i @ 3..=4) => &mut period[i - 3],
             _ => return false,
         };
         *slot = v;
@@ -902,7 +1035,7 @@ impl FieldNode {
             // fBm's seven drivable params plus its octave count fill two
             // vec4s exactly, so its mode needs a third lane of its own.
             FieldNode::Fbm { .. } => 3,
-            FieldNode::Voronoi { .. } | FieldNode::Warp { .. } | FieldNode::Shape { .. } => 2,
+            FieldNode::Voronoi { .. } | FieldNode::Warp { .. } | FieldNode::Shape { .. } | FieldNode::Xform { .. } => 2,
             // Two headers, then the subdivided outline: points 2 per vec4,
             // feathers 4 per vec4. The COUNT is topology (it moves the slot
             // span); everything else in here is a uniform.
@@ -922,6 +1055,7 @@ impl FieldNode {
                 | FieldNode::Seed { .. }
                 | FieldNode::Gradient { .. }
                 | FieldNode::Remap { .. }
+                | FieldNode::Xform { .. }
                 | FieldNode::Output
         )
     }
@@ -933,6 +1067,7 @@ impl FieldNode {
             FieldNode::Remap { .. }
             | FieldNode::Warp { .. }
             | FieldNode::Seed { .. }
+            | FieldNode::Xform { .. }
             | FieldNode::Gradient { .. }
             | FieldNode::Output
             | FieldNode::Math { .. }
@@ -1033,6 +1168,13 @@ impl FieldNode {
                 put(v, 0, 0.0);
                 put(v, 1, shift);
             }
+            FieldNode::Xform { mode, center, .. } => {
+                put(v, 0, center[0]);
+                put(v, 1, center[1]);
+                put(v, 2, self.literal(3).unwrap_or(0.0));
+                put(v, 3, self.literal(4).unwrap_or(0.0));
+                put(v, 4, mode.code());
+            }
             FieldNode::Gradient { step, .. } => put(v, 0, step.max(1e-4)),
             FieldNode::Spline { ref points, mode, feather, offset } => {
                 let sp = crate::graph::SplineParams {
@@ -1084,6 +1226,8 @@ impl FieldNode {
             // The two warp modes read a different number of inputs.
             FieldNode::Warp { mode, .. } => 8 + (*mode as u64) * 16,
             FieldNode::Seed { .. } => 9,
+            // The mode decides how many sockets are read.
+            FieldNode::Xform { mode, .. } => 15 + (*mode as u64) * 16,
             FieldNode::Gradient { axis, .. } => 10 + (*axis as u64) * 16,
             FieldNode::Output => 11,
             FieldNode::MaskIn => 12,
@@ -1267,6 +1411,32 @@ fn nzf_spline(p0: vec2f, base: u32, off: vec2f, fscale: f32) -> f32 {
     let h = max(feath * fscale * 0.5, 1e-6);
     return 1.0 - smoothstep(-h, h, dist);
 }
+// `xform_cpu`: the point a Transform's source is read at. Codes are
+// `XformMode as u32`.
+fn nzf_xform(p: vec2f, c: vec2f, a: f32, b: f32, mode: f32) -> vec2f {
+    let d = p - c;
+    if (mode == 0.0) {
+        let r = radians(a);
+        let cs = cos(r);
+        let sn = sin(r);
+        return c + vec2f(cs * d.x + sn * d.y, -sn * d.x + cs * d.y);
+    }
+    let ga = select(a, select(-1e-5, 1e-5, a >= 0.0), abs(a) < 1e-5);
+    let gb = select(b, select(-1e-5, 1e-5, b >= 0.0), abs(b) < 1e-5);
+    if (mode == 1.0) { return c + d / vec2f(ga, gb); }
+    if (mode == 2.0) {
+        return vec2f((atan2(d.y, d.x) * 0.15915494 + 0.5) * a, length(d) * b);
+    }
+    if (mode == 3.0) {
+        let th = (p.x / ga - 0.5) * 6.28318531;
+        return c + vec2f(cos(th), sin(th)) * (p.y / gb);
+    }
+    let per = max(abs(vec2f(a, b)), vec2f(1e-5));
+    let t = d / per;
+    if (mode == 4.0) { return c + (t - floor(t)) * per; }
+    let h = t * 0.5;
+    return c + (vec2f(1.0) - abs((h - floor(h)) * 2.0 - vec2f(1.0))) * per;
+}
 // Codes are `MathOp as u32`. The op is a uniform, so the branch is the
 // same for every pixel.
 fn nzf_math(a: f32, b: f32, k: f32, op: f32) -> f32 {
@@ -1341,14 +1511,49 @@ pub fn compile_in(
     sphere: Option<&str>,
     fns: &mut Vec<(String, String)>,
 ) -> Option<String> {
+    let space = match sphere {
+        Some(s) => Space::Sphere(s),
+        None => Space::Flat,
+    };
+    compile_space(owner, g, base, phase, space, fns)
+}
+
+/// The space a graph's functions take their point in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Space<'a> {
+    /// The flat picture, `p: vec2f`.
+    Flat,
+    /// A latlong's sphere, `p: vec3f`; the WGSL expression is the owner's
+    /// scale (what a drawn node unwraps the point with).
+    Sphere(&'a str),
+    /// A position pass, `p: vec3f`: the generators are 3D, a drawn node
+    /// reads the point's x and y, a curl turns in the xy plane.
+    Volume,
+}
+
+impl Space<'_> {
+    pub fn is_3d(self) -> bool {
+        !matches!(self, Space::Flat)
+    }
+}
+
+/// [`compile_in`] in any [`Space`].
+pub fn compile_space(
+    owner: NodeId,
+    g: &FieldGraph,
+    base: usize,
+    phase: &str,
+    space: Space,
+    fns: &mut Vec<(String, String)>,
+) -> Option<String> {
     let out = g.output()?;
     let (map, _) = slot_map(g);
     let mut done: BTreeMap<NodeId, String> = BTreeMap::new();
     let mut stack = Vec::new();
-    if sphere.is_some() {
+    if space.is_3d() {
         fns.push(("nzs_helpers".into(), sphere::SPHERE_WGSL.replace("__FBM_MAX__", &FBM_MAX_OCTAVES.to_string())));
     }
-    emit(owner, g, base, phase, sphere, out, &map, fns, &mut done, &mut stack)
+    emit(owner, g, base, phase, space, out, &map, fns, &mut done, &mut stack)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1357,7 +1562,7 @@ fn emit(
     g: &FieldGraph,
     base: usize,
     phase: &str,
-    sphere: Option<&str>,
+    space: Space,
     node: NodeId,
     map: &BTreeMap<NodeId, usize>,
     fns: &mut Vec<(String, String)>,
@@ -1382,7 +1587,7 @@ fn emit(
     let mut driver: Vec<Option<String>> = Vec::with_capacity(ins.len());
     for (i, _) in ins.iter().enumerate() {
         driver.push(match g.input_of(node, i) {
-            Some(src) => Some(emit(owner, g, base, phase, sphere, src, map, fns, done, stack)?),
+            Some(src) => Some(emit(owner, g, base, phase, space, src, map, fns, done, stack)?),
             None => None,
         });
     }
@@ -1405,7 +1610,8 @@ fn emit(
 
     let name = format!("nz{owner}_{node}");
     let mut body = String::new();
-    let vec = if sphere.is_some() { "vec3f" } else { "vec2f" };
+    let vec = if space.is_3d() { "vec3f" } else { "vec2f" };
+    let sphere = space.is_3d().then_some(());
     writeln!(body, "fn {name}(p: {vec}, sd: f32, m: f32) -> f32 {{").unwrap();
     if g.disabled.contains(&node) {
         let v = match f.bypass() {
@@ -1420,15 +1626,26 @@ fn emit(
     }
     // What is DRAWN on the picture (a Coord, a Shape, a Roto) stays on the
     // picture: the flat point this sphere point unwraps to.
-    let flat = match (sphere, f) {
-        (
-            Some(scale),
-            FieldNode::Coord { .. } | FieldNode::Shape { .. } | FieldNode::Spline { .. },
-        ) => {
+    let drawn = matches!(f, FieldNode::Coord { .. } | FieldNode::Shape { .. } | FieldNode::Spline { .. });
+    let flat = match space {
+        Space::Sphere(scale) if drawn => {
             writeln!(body, "    let pf = nzs_flat(p, {scale});").unwrap();
             "pf"
         }
+        Space::Volume if drawn => "p.xy",
         _ => "p",
+    };
+    // The point a generator samples at: the pixel's, or the x / y its
+    // coordinate sockets are wired to (read at the pixel's point).
+    let coord_in = |body: &mut String, xi: usize, yi: usize| -> &'static str {
+        if driver[xi].is_none() && driver[yi].is_none() {
+            return "p";
+        }
+        let x = driver[xi].as_ref().map_or("p.x".to_string(), |n| format!("{n}(p, sd, m)"));
+        let y = driver[yi].as_ref().map_or("p.y".to_string(), |n| format!("{n}(p, sd, m)"));
+        let z = if space.is_3d() { ", p.z" } else { "" };
+        writeln!(body, "    let pc = {vec}({x}, {y}{z});").unwrap();
+        "pc"
     };
     match f {
         FieldNode::Coord { .. } => {
@@ -1456,13 +1673,14 @@ fn emit(
             writeln!(body, "    let lac = {};", arg(4, "p")).unwrap();
             writeln!(body, "    let gn = {};", arg(5, "p")).unwrap();
             writeln!(body, "    let sdv = {} + sd;", arg(6, "p")).unwrap();
+            let p = coord_in(&mut body, 8, 9);
             if sphere.is_some() {
                 // All three axes are the surface's, so the evolution is a
                 // FOURTH. Scale x sizes the features round the axis, scale
                 // y along it.
                 writeln!(
                     body,
-                    "    return nzs_fbm(vec3f((p.x + ox) / sx, (p.y + oy) / sy, p.z / sx), ({phase}) * P.v[{}u].y, u32(P.v[{}u].w), lac, gn, u32(max(sdv, 0.0)), P.v[{}u].x);",
+                    "    return nzs_fbm(vec3f(({p}.x + ox) / sx, ({p}.y + oy) / sy, {p}.z / sx), ({phase}) * P.v[{}u].y, u32(P.v[{}u].w), lac, gn, u32(max(sdv, 0.0)), P.v[{}u].x);",
                     b + 2,
                     b + 1,
                     b + 2
@@ -1473,7 +1691,7 @@ fn emit(
                 // image-side fBm calls `evolve`.
                 writeln!(
                     body,
-                    "    let q = vec3f((p.x + ox) / sx, (p.y + oy) / sy, ({phase}) * P.v[{}u].y);",
+                    "    let q = vec3f(({p}.x + ox) / sx, ({p}.y + oy) / sy, ({phase}) * P.v[{}u].y);",
                     b + 2
                 )
                 .unwrap();
@@ -1491,10 +1709,11 @@ fn emit(
             writeln!(body, "    let sy = max(abs({}), 1e-5);", arg(1, "p")).unwrap();
             writeln!(body, "    let jit = {};", arg(2, "p")).unwrap();
             writeln!(body, "    let sdv = {} + sd;", arg(3, "p")).unwrap();
+            let pc = coord_in(&mut body, 4, 5);
             let (f, q) = if sphere.is_some() {
-                ("nzs_voronoi", "vec3f(p.x / sx, p.y / sy, p.z / sx)")
+                ("nzs_voronoi", format!("vec3f({pc}.x / sx, {pc}.y / sy, {pc}.z / sx)"))
             } else {
-                ("nzf_voronoi", "vec2f(p.x / sx, p.y / sy)")
+                ("nzf_voronoi", format!("vec2f({pc}.x / sx, {pc}.y / sy)"))
             };
             writeln!(
                 body,
@@ -1577,11 +1796,16 @@ fn emit(
                             let lo = pot(&format!("p - vec3f({ax})"));
                             writeln!(body, "    let g{i} = ({hi} - {lo}) / (2.0 * e);").unwrap();
                         }
-                        writeln!(
-                            body,
-                            "    let q = p + cross(vec3f(g0, g1, g2), nzs_dir(p)) * amt;"
-                        )
-                        .unwrap();
+                        if space == Space::Volume {
+                            // A position pass has no surface: turn in xy.
+                            writeln!(body, "    let q = p + vec3f(g1, -g0, 0.0) * amt;").unwrap();
+                        } else {
+                            writeln!(
+                                body,
+                                "    let q = p + cross(vec3f(g0, g1, g2), nzs_dir(p)) * amt;"
+                            )
+                            .unwrap();
+                        }
                     } else {
                         writeln!(body, "    let px1 = {};", pot("p + vec2f(e, 0.0)")).unwrap();
                         writeln!(body, "    let px0 = {};", pot("p - vec2f(e, 0.0)")).unwrap();
@@ -1597,6 +1821,23 @@ fn emit(
             }
             match &driver[0] {
                 Some(src) => writeln!(body, "    return {src}(q, sd, m);").unwrap(),
+                None => writeln!(body, "    return 0.0;").unwrap(),
+            }
+        }
+        FieldNode::Xform { mode, .. } => {
+            let b2 = if mode.params().len() > 1 { arg(4, "p") } else { "0.0".into() };
+            let q = format!(
+                "nzf_xform({}, vec2f({}, {}), {}, {b2}, {})",
+                if sphere.is_some() { "p.xy" } else { "p" },
+                arg(1, "p"),
+                arg(2, "p"),
+                arg(3, "p"),
+                lit(4)
+            );
+            // In 3D it turns the point's x and y and keeps its z.
+            let q = if sphere.is_some() { format!("vec3f({q}, p.z)") } else { q };
+            match &driver[0] {
+                Some(src) => writeln!(body, "    return {src}({q}, sd, m);").unwrap(),
                 None => writeln!(body, "    return 0.0;").unwrap(),
             }
         }
@@ -2111,6 +2352,7 @@ pub fn eval_one(
         }
         FieldNode::Const { value, .. } | FieldNode::Input { value, .. } => value,
         FieldNode::Fbm { mode, scale, offset, lacunarity, gain, seed, octaves, speed, uniform } => {
+            let pc = [input(8, p, sd).unwrap_or(p[0]), input(9, p, sd).unwrap_or(p[1])];
             let su = arg!(7, p, uniform);
             let sx = (arg!(0, p, scale[0]) * su).abs().max(1e-5);
             let sy = (arg!(1, p, scale[1]) * su).abs().max(1e-5);
@@ -2120,7 +2362,7 @@ pub fn eval_one(
             let gn = arg!(5, p, gain);
             let sdv = arg!(6, p, seed) + sd;
             fbm_cpu(
-                [(p[0] + ox) / sx, (p[1] + oy) / sy, phase * speed],
+                [(pc[0] + ox) / sx, (pc[1] + oy) / sy, phase * speed],
                 octaves,
                 lac,
                 gn,
@@ -2129,12 +2371,13 @@ pub fn eval_one(
             )
         }
         FieldNode::Voronoi { mode, scale, jitter, seed, speed } => {
+            let pc = [input(4, p, sd).unwrap_or(p[0]), input(5, p, sd).unwrap_or(p[1])];
             let sx = arg!(0, p, scale[0]).abs().max(1e-5);
             let sy = arg!(1, p, scale[1]).abs().max(1e-5);
             let jit = arg!(2, p, jitter);
             let sdv = arg!(3, p, seed) + sd;
             voronoi_cpu(
-                [p[0] / sx, p[1] / sy],
+                [pc[0] / sx, pc[1] / sy],
                 jit,
                 sdv.max(0.0) as u32,
                 mode.code(),
@@ -2179,6 +2422,12 @@ pub fn eval_one(
         FieldNode::Seed { shift } => {
             let sh = arg!(1, p, shift);
             input(0, p, sd + sh).unwrap_or(0.0)
+        }
+        FieldNode::Xform { mode, .. } => {
+            let c = [arg!(1, p, f.unwired(1)), arg!(2, p, f.unwired(2))];
+            let a = arg!(3, p, f.unwired(3));
+            let b = if mode.params().len() > 1 { arg!(4, p, f.unwired(4)) } else { 0.0 };
+            input(0, xform_cpu(p, c, a, b, mode), sd).unwrap_or(0.0)
         }
         FieldNode::MaskIn => mask,
         FieldNode::Spline { ref points, mode, feather, offset } => {
@@ -2558,5 +2807,85 @@ mod math_tests {
     fn an_old_math_reads_k_a_tenth() {
         let n: FieldNode = serde_json::from_str(r#"{"Math":{"op":"Mul","a":1.0,"b":2.0}}"#).unwrap();
         assert_eq!(n.literal(2), Some(0.1));
+    }
+}
+
+#[cfg(test)]
+mod coord_tests {
+    use super::*;
+
+    fn at(g: &FieldGraph, p: [f32; 2]) -> f32 {
+        eval_cpu(g, p, 0.0, 0.0, 1.0)
+    }
+
+    /// fBm and Voronoi sample where their x / y sockets say: swapping the
+    /// axes through Coord nodes is the field at the swapped point.
+    #[test]
+    fn coordinate_sockets_replace_the_pixel() {
+        for gen in [
+            FieldNode::default(),
+            FieldNode::Voronoi { mode: VoronoiMode::F1, scale: [0.1, 0.1], jitter: 0.8, seed: 1.0, speed: 1.0 },
+        ] {
+            let (xi, yi) = match gen {
+                FieldNode::Fbm { .. } => (8, 9),
+                _ => (4, 5),
+            };
+            assert_eq!(gen.inputs()[xi].name, "x");
+            assert_eq!(gen.inputs()[yi].name, "y");
+            assert_eq!(gen.literal(xi), None);
+            let mut g = FieldGraph::default();
+            g.nodes.insert(1, gen.clone());
+            g.out = Some(1);
+            let plain = g.clone();
+            g.nodes.insert(2, FieldNode::Coord { kind: CoordKind::Y, scale: 1.0 });
+            g.nodes.insert(3, FieldNode::Coord { kind: CoordKind::X, scale: 1.0 });
+            g.edges.insert((1, xi), 2);
+            g.edges.insert((1, yi), 3);
+            for p in [[0.1, 0.3], [0.7, 0.2], [0.45, 0.9]] {
+                assert_eq!(at(&g, p), at(&plain, [p[1], p[0]]));
+            }
+        }
+    }
+
+    fn xf(mode: XformMode) -> FieldNode {
+        FieldNode::Xform { mode, center: [0.3, 0.2], angle: 90.0, scale: [2.0, 0.5], polar: [3.0, 1.5], period: [0.2, 0.1] }
+    }
+
+    #[test]
+    fn the_transforms_move_the_point_as_named() {
+        let c = [0.3, 0.2];
+        let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-5 && (a[1] - b[1]).abs() < 1e-5;
+        // Rotate 90: the point a quarter turn back round the centre.
+        assert!(near(xform_cpu([0.4, 0.2], c, 90.0, 0.0, XformMode::Rotate), [0.3, 0.1]));
+        // Scale 2 about the centre reads half as far out.
+        assert!(near(xform_cpu([0.5, 0.2], c, 2.0, 2.0, XformMode::Scale), [0.4, 0.2]));
+        // Cartesian undoes polar.
+        for p in [[0.41, 0.27], [0.2, 0.33], [0.35, 0.1]] {
+            let pol = xform_cpu(p, c, 3.0, 1.5, XformMode::Polar);
+            assert!(near(xform_cpu(pol, c, 3.0, 1.5, XformMode::Cartesian), p), "{p:?}");
+        }
+        // Tile repeats every period; mirror reflects across a cell edge.
+        let t = |p| xform_cpu(p, c, 0.2, 0.1, XformMode::Tile);
+        assert!(near(t([0.31, 0.25]), t([0.51, 0.45])));
+        let m = |p| xform_cpu(p, c, 0.2, 0.1, XformMode::Mirror);
+        assert!(near(m([0.5 - 0.03, 0.2]), m([0.5 + 0.03, 0.2])));
+        assert!(near(m([0.33, 0.21]), [0.33, 0.21]));
+    }
+
+    #[test]
+    fn each_mode_keeps_its_own_numbers() {
+        let mut n = xf(XformMode::Rotate);
+        assert_eq!(n.inputs().len(), 4);
+        assert_eq!(n.literal(3), Some(90.0));
+        if let FieldNode::Xform { mode, .. } = &mut n {
+            *mode = XformMode::Scale;
+        }
+        assert_eq!(n.inputs().len(), 5);
+        assert_eq!((n.literal(3), n.literal(4)), (Some(2.0), Some(0.5)));
+        assert!(n.set_literal(4, 3.0));
+        if let FieldNode::Xform { mode, .. } = &mut n {
+            *mode = XformMode::Rotate;
+        }
+        assert_eq!(n.literal(3), Some(90.0));
     }
 }

@@ -901,3 +901,50 @@ fn every_math_op_matches_the_cpu() {
         }
     }
 }
+
+/// Every Transform mode, and fBm / Voronoi coordinate sockets, on the GPU
+/// are the CPU's.
+#[test]
+fn transforms_and_coordinate_sockets_match_the_cpu() {
+    use engine::field::XformMode;
+    let Some(ctx) = ctx() else { return };
+    let mut comp = Compositor::new(ctx.device.clone(), ctx.queue.clone(), 4);
+    comp.ensure_output(W, H);
+    let mut graphs = Vec::new();
+    for mode in XformMode::ALL {
+        let mut g = FieldGraph::default();
+        g.nodes.insert(1, fbm(0.1));
+        g.nodes.insert(
+            2,
+            FieldNode::Xform { mode, center: [0.5, 0.25], angle: 35.0, scale: [2.0, 0.7], polar: [2.0, 1.5], period: [0.13, 0.07] },
+        );
+        g.edges.insert((2, 0), 1);
+        g.out = Some(2);
+        graphs.push((mode.name(), g));
+    }
+    let mut g = FieldGraph::default();
+    g.nodes.insert(1, fbm(0.1));
+    g.nodes.insert(2, fbm(0.3));
+    g.nodes.insert(3, FieldNode::Coord { kind: CoordKind::Radius, scale: 1.0 });
+    g.edges.insert((1, 8), 2);
+    g.edges.insert((1, 9), 3);
+    g.out = Some(1);
+    graphs.push(("fbm x y", g));
+    let mut g = FieldGraph::default();
+    g.nodes.insert(1, FieldNode::Voronoi { mode: VoronoiMode::F1, scale: [0.1, 0.1], jitter: 0.9, seed: 1.0, speed: 1.0 });
+    g.nodes.insert(2, FieldNode::Coord { kind: CoordKind::Angle, scale: 0.5 });
+    g.edges.insert((1, 4), 2);
+    g.out = Some(1);
+    graphs.push(("voronoi x", g));
+    for (name, g) in graphs {
+        let img = render(&ctx, &mut comp, &comp_of(g.clone()));
+        let (lo, hi, _) = stats(&img);
+        assert!(hi - lo > 0.2, "{name}: flat");
+        for (x, y) in [(3usize, 5usize), (40, 17), (128, 64), (200, 100), (250, 120), (77, 3), (130, 66)] {
+            let p = [(x as f32 + 0.5) / W as f32, (y as f32 + 0.5) / W as f32];
+            let cpu = engine::field::eval_cpu(&g, p, 0.0, 0.0, 1.0);
+            let gpu = img[y * W as usize + x];
+            assert!((cpu - gpu).abs() < 6e-3, "{name} ({x},{y}): cpu {cpu} gpu {gpu}");
+        }
+    }
+}

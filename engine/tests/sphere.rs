@@ -173,6 +173,35 @@ fn cases() -> Vec<(&'static str, NoiseParams)> {
         ),
         ("shape", noise(vec![(1, shape)], vec![], 1)),
         ("coord", noise(vec![(1, FieldNode::Coord { kind: field::CoordKind::Y, scale: 1.0 })], vec![], 1)),
+        (
+            "xform",
+            noise(
+                vec![
+                    (1, fbm([0.1, 0.02], 0.0)),
+                    (
+                        2,
+                        FieldNode::Xform {
+                            mode: field::XformMode::Rotate,
+                            center: [0.0, 0.0],
+                            angle: 40.0,
+                            scale: [1.0, 1.0],
+                            polar: [1.0, 1.0],
+                            period: [0.2, 0.2],
+                        },
+                    ),
+                ],
+                vec![((2, 0), 1)],
+                2,
+            ),
+        ),
+        (
+            "coord sockets",
+            noise(
+                vec![(1, fbm([0.1, 0.1], 0.0)), (2, fbm([0.3, 0.3], 9.0))],
+                vec![((1, 8), 2)],
+                1,
+            ),
+        ),
     ]
 }
 
