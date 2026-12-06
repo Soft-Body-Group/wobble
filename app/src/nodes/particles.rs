@@ -17,7 +17,7 @@ use egui::{Color32, Painter, Pos2, Stroke};
 use engine::color::{primaries_matrix, Colorspace, Primaries};
 use engine::graph::{NodeKind, PNode, ParticlesParams};
 use engine::nodes::particles::{
-    EmitParams, EmitShape, ForceKind, ForceParams, KillShape, ParticleGraph, RenderBlend, RenderMode, RenderParams, MAX_RAMP, PREFIX, PRESETS,
+    EmitParams, EmitShape, Force, ForceKind, KillShape, ParticleGraph, RenderBlend, RenderMode, RenderParams, MAX_RAMP, PREFIX, PRESETS,
 };
 
 pub const TILES: usize = 2;
@@ -161,33 +161,46 @@ pub fn node_panel(ui: &mut egui::Ui, rcx: &mut RowCtx, node: u64, n: &mut PNode,
     match n {
         PNode::Emit(e) => emit_panel(ui, rcx, node, e),
         PNode::Force(f) => {
-            kind_row(ui, node, &mut f.kind);
-            let k = f.kind;
-            match k {
-                ForceKind::Gravity => {
+            let mut k = f.kind();
+            kind_row(ui, node, &mut k);
+            if k != f.kind() {
+                *f = f.convert(k);
+            }
+            const REACH: [&str; 2] = [
+                "full strength at the centre, fading to NOTHING at the reach:",
+                "a particle farther out feels none of it · reach 0 = everywhere, full strength",
+            ];
+            match f {
+                Force::Gravity(f) => {
                     row!("strength", f.strength, -2.0, 2.0);
                     row!("direction °", f.direction, -180.0, 180.0);
                     ui.weak("a constant pull, px a frame a frame; -90 is down");
                 }
-                ForceKind::Radial | ForceKind::Vortex => {
+                Force::Radial(f) => {
                     row!("strength", f.strength, -2.0, 2.0);
                     xy!("centre", f.center);
-                    row!("reach px", f.radius, 0.0, 4000.0);
-                    let flip = if k == ForceKind::Radial { "pull in instead" } else { "clockwise" };
-                    ui.checkbox(&mut f.invert, egui::RichText::new(flip).small());
-                    ui.weak(if k == ForceKind::Radial {
-                        "pushes away from the centre (negative strength, or the tick, pulls in)"
-                    } else {
-                        "spins round the centre, counter-clockwise for a positive strength"
-                    });
-                    ui.weak("full strength at the centre, fading to NOTHING at the reach:");
-                    ui.weak("a particle farther out feels none of it · reach 0 = everywhere, full strength");
+                    row!("reach px", f.reach, 0.0, 4000.0);
+                    ui.checkbox(&mut f.pull, egui::RichText::new("pull in instead").small());
+                    ui.weak("pushes away from the centre (negative strength, or the tick, pulls in)");
+                    for l in REACH {
+                        ui.weak(l);
+                    }
                 }
-                ForceKind::Drag => {
+                Force::Vortex(f) => {
+                    row!("strength", f.strength, -2.0, 2.0);
+                    xy!("centre", f.center);
+                    row!("reach px", f.reach, 0.0, 4000.0);
+                    ui.checkbox(&mut f.clockwise, egui::RichText::new("clockwise").small());
+                    ui.weak("spins round the centre, counter-clockwise for a positive strength");
+                    for l in REACH {
+                        ui.weak(l);
+                    }
+                }
+                Force::Drag(f) => {
                     row!("drag", f.strength, 0.0, 1.0);
                     ui.weak("the share of its speed a particle loses each frame");
                 }
-                ForceKind::Turbulence => {
+                Force::Turbulence(f) => {
                     row!("strength", f.strength, 0.0, 20.0);
                     row!("scale px", f.scale, 4.0, 2000.0);
                     row!("speed", f.speed, 0.0, 0.5);
@@ -196,7 +209,7 @@ pub fn node_panel(ui: &mut egui::Ui, rcx: &mut RowCtx, node: u64, n: &mut PNode,
                     ui.weak("curl noise: swirls that neither gather nor spread · follow 1 carries");
                     ui.weak("particles along (px a frame), 0 pushes them (px a frame a frame)");
                 }
-                ForceKind::FieldLines => {
+                Force::FieldLines(f) => {
                     row!("speed", f.strength, -10.0, 10.0);
                     row!("follow", f.follow, 0.0, 1.0);
                     xy!("centre", f.center);
@@ -227,29 +240,29 @@ pub fn node_panel(ui: &mut egui::Ui, rcx: &mut RowCtx, node: u64, n: &mut PNode,
                     ui.weak("over a sphere seen from the front — give the Render the same disc and");
                     ui.weak("tick its \"hide what is behind the disc\"");
                 }
-                ForceKind::Attractor => {
+                Force::Attractor(f) => {
                     row!("strength", f.strength, -2.0, 2.0);
                     xy!("centre", f.center);
-                    row!("core px", f.scale, 1.0, 2000.0);
-                    row!("reach px", f.radius, 0.0, 4000.0);
-                    ui.checkbox(&mut f.invert, egui::RichText::new("push away instead").small());
+                    row!("core px", f.core, 1.0, 2000.0);
+                    row!("reach px", f.reach, 0.0, 4000.0);
+                    ui.checkbox(&mut f.push, egui::RichText::new("push away instead").small());
                     ui.weak("point gravity: pulls toward the centre at full strength (px a frame");
                     ui.weak("a frame) inside the core, weakening as 1/distance² beyond it, so");
                     ui.weak("particles fall in and swing round · reach 0 = everywhere; put a Kill");
                     ui.weak("at the centre to swallow what arrives");
                 }
-                ForceKind::Kill => {
+                Force::Kill(f) => {
                     ui.horizontal(|ui| {
                         ui.add_sized([widgets::LABEL_W, 16.0], egui::Label::new(egui::RichText::new("kill").small()));
                         egui::ComboBox::from_id_salt(("pkill-shape", node))
-                            .selected_text(f.kill_shape.name())
+                            .selected_text(f.shape.name())
                             .show_ui(ui, |ui| {
                                 for k in KillShape::ALL {
-                                    ui.selectable_value(&mut f.kill_shape, k, k.name());
+                                    ui.selectable_value(&mut f.shape, k, k.name());
                                 }
                             });
                     });
-                    match f.kill_shape {
+                    match f.shape {
                         KillShape::Circle => {
                             xy!("centre", f.center);
                             row!("radius px", f.radius, 0.0, 4000.0);
@@ -275,7 +288,7 @@ pub fn node_panel(ui: &mut egui::Ui, rcx: &mut RowCtx, node: u64, n: &mut PNode,
                 }
             }
             if ui.small_button("reset to this kind's defaults").clicked() {
-                *f = ForceParams::of(k);
+                *f = Force::of(k);
             }
         }
         PNode::Merge => {

@@ -291,83 +291,84 @@ impl KillShape {
     }
 }
 
-/// A force. One struct for every kind (the panel shows the fields a kind
-/// reads), so switching kind keeps the numbers.
+/// The flat record every force kind packs from: the GPU table's lanes,
+/// and the shape forces were saved in before [`Force`] split them per
+/// kind (so it still loads).
 #[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(default))]
-pub struct ForceParams {
-    pub kind: ForceKind,
-    pub strength: f32,
-    pub direction: f32,
-    pub center: [f32; 2],
-    pub radius: f32,
+#[cfg_attr(feature = "serde", derive(serde::Deserialize), serde(default))]
+struct Flat {
+    kind: ForceKind,
+    strength: f32,
+    direction: f32,
+    center: [f32; 2],
+    radius: f32,
     /// Turbulence: feature size (px) and how fast it evolves. Attractor:
     /// `scale` is the soft core's radius (px).
-    pub scale: f32,
-    pub speed: f32,
+    scale: f32,
+    speed: f32,
     /// 0 = a push (acceleration), 1 = a carry (velocity), between = a mix.
-    pub follow: f32,
-    pub seed: f32,
+    follow: f32,
+    seed: f32,
     /// Radial: pull in instead of pushing out. Vortex: clockwise.
     /// Attractor: push away. Kill: kill outside the circle instead. (A sign
     /// flip on strength for the first three, so it composes with a
     /// negative strength.)
-    pub invert: bool,
+    invert: bool,
     /// Field lines: particles flow either way along their line, half each.
-    pub both_ways: bool,
+    both_ways: bool,
     /// Field lines: pole pairs, the regions they gather in and how hard
     /// (0 = anywhere on the ring), a region's width (radians).
-    pub pairs: f32,
-    pub regions: f32,
-    pub cluster: f32,
-    pub region_size: f32,
+    pairs: f32,
+    regions: f32,
+    cluster: f32,
+    region_size: f32,
     /// Field lines: a pair's pole separation (radians on the ring) and
     /// how much it varies (0..1).
-    pub span: f32,
-    pub span_var: f32,
+    span: f32,
+    span_var: f32,
     /// Field lines: how deep under the ring the poles sit (fraction of
     /// the radius): deeper = rounder, taller loops.
-    pub depth: f32,
+    depth: f32,
     /// Field lines: share of pairs with no partner — open lines,
     /// streamers.
-    pub open: f32,
+    open: f32,
     /// Field lines: re-home every newborn particle onto a pole, on a
     /// ring this many px round it (0 = leave births where the emitter put them).
     /// A particle born on a pole flows AWAY from it along its line, so
     /// the loops are bundles rooted at their footpoints.
-    pub foot: f32,
+    foot: f32,
     /// Field lines: with `foot`, how many lines leave each pole (0 = any
     /// direction, a haze). Many particles on the SAME line is what draws a
     /// crisp thread.
-    pub strands: f32,
+    strands: f32,
     /// Field lines: with `foot`, the cone (degrees) a pole's lines leave
     /// in, measured from the line to its partner, on the outward side. A
     /// lone pair's lines are circles through both poles, so this bounds
     /// the loop height: 90 = a semicircle, the tallest loop half the
     /// pair's separation.
-    pub fan: f32,
+    fan: f32,
     /// Field lines: share of pairs sat INSIDE the ring at any angle —
     /// loops across the face, as if seen from above.
-    pub fill: f32,
+    fill: f32,
     /// Field lines: with `foot`, a particle feels only the pole it was
     /// born on and that pole's partner, so its line is a clean arc (or a
     /// straight ray off an unpaired pole) however crowded the ring is.
     /// Off, every pole pulls on it and the lines tangle like a real field.
-    pub own_pair: bool,
+    own_pair: bool,
     /// Field lines: 0 = every pole on the ring (flat, side-on arches);
     /// 1 = poles all over a SPHERE of that radius, seen from the front.
     /// Particles then carry a depth: loops stand off the surface, lie
     /// foreshortened across the face, and a Render's `occlude` hides the
     /// ones behind the disc. (Plasma's `depth`.)
-    pub sphere: f32,
+    sphere: f32,
     /// Kill: the region, a box's size (px) and the age (frames) for
     /// `KillShape::Age`.
-    pub kill_shape: KillShape,
-    pub size: [f32; 2],
-    pub age: f32,
+    kill_shape: KillShape,
+    size: [f32; 2],
+    age: f32,
 }
 
-impl Default for ForceParams {
+impl Default for Flat {
     fn default() -> Self {
         Self {
             kind: ForceKind::Gravity,
@@ -402,31 +403,496 @@ impl Default for ForceParams {
     }
 }
 
-impl ForceParams {
-    pub fn of(kind: ForceKind) -> Self {
-        let mut f = ForceParams { kind, ..Default::default() };
+// ---------------------------------------------------------------------------
+// Forces: one record per kind
+// ---------------------------------------------------------------------------
+
+/// Gravity: a constant pull along `direction` (degrees, -90 = down),
+/// `strength` px a frame a frame.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(default))]
+pub struct Gravity {
+    pub strength: f32,
+    pub direction: f32,
+}
+
+impl Default for Gravity {
+    fn default() -> Self {
+        Gravity { strength: 0.1, direction: -90.0 }
+    }
+}
+
+/// Radial: away from `center` (`pull`, or a negative strength, pulls in),
+/// full strength at the centre fading to nothing at `reach` (0 =
+/// everywhere, at full strength).
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(default))]
+pub struct Radial {
+    pub strength: f32,
+    pub center: [f32; 2],
+    pub reach: f32,
+    pub pull: bool,
+}
+
+impl Default for Radial {
+    fn default() -> Self {
+        Radial { strength: 0.2, center: [960.0, 540.0], reach: 0.0, pull: false }
+    }
+}
+
+/// Vortex: round `center`, counter-clockwise for a positive strength
+/// (`clockwise` flips it); the same reach as Radial.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(default))]
+pub struct Vortex {
+    pub strength: f32,
+    pub center: [f32; 2],
+    pub reach: f32,
+    pub clockwise: bool,
+}
+
+impl Default for Vortex {
+    fn default() -> Self {
+        Vortex { strength: 0.2, center: [960.0, 540.0], reach: 0.0, clockwise: false }
+    }
+}
+
+/// Drag: the share of its velocity a particle loses a frame.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(default))]
+pub struct Drag {
+    pub strength: f32,
+}
+
+impl Default for Drag {
+    fn default() -> Self {
+        Drag { strength: 0.05 }
+    }
+}
+
+/// Turbulence: curl noise, a swirling divergence-free flow `scale` px
+/// across, evolving at `speed`. `follow` 1 carries particles along it
+/// (px a frame, their own velocity untouched); 0 pushes them.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(default))]
+pub struct Turbulence {
+    pub strength: f32,
+    pub scale: f32,
+    pub speed: f32,
+    pub follow: f32,
+    pub seed: f32,
+}
+
+impl Default for Turbulence {
+    fn default() -> Self {
+        Turbulence { strength: 2.0, scale: 200.0, speed: 0.02, follow: 1.0, seed: 0.0 }
+    }
+}
+
+/// Attractor: point gravity toward `center` — full `strength` inside a
+/// soft `core` (px), falling off as 1/r² beyond it; `reach` as Radial's;
+/// `push` pushes away.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(default))]
+pub struct Attractor {
+    pub strength: f32,
+    pub center: [f32; 2],
+    pub core: f32,
+    pub reach: f32,
+    pub push: bool,
+}
+
+impl Default for Attractor {
+    fn default() -> Self {
+        Attractor { strength: 0.5, center: [960.0, 540.0], core: 40.0, reach: 0.0, push: false }
+    }
+}
+
+/// Kill: removes particles in a region (see [`KillShape`]); `invert`
+/// swaps inside for outside.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(default))]
+pub struct Kill {
+    pub shape: KillShape,
+    pub center: [f32; 2],
+    /// Circle's radius, px.
+    pub radius: f32,
+    /// Box's size, px.
+    pub size: [f32; 2],
+    /// `KillShape::Age`: frames.
+    pub age: f32,
+    pub invert: bool,
+}
+
+impl Default for Kill {
+    fn default() -> Self {
+        Kill { shape: KillShape::Circle, center: [960.0, 540.0], radius: 280.0, size: [400.0, 300.0], age: 60.0, invert: false }
+    }
+}
+
+/// Field Lines: the field of `pairs` ± poles sat just under a ring
+/// (`center`, `radius`). `follow` 1 locks a particle's velocity onto its
+/// field line at `strength` px a frame — loops between poles, streamers
+/// off the unpaired ones; 0 pushes along the line.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(default))]
+pub struct FieldLinesParams {
+    pub strength: f32,
+    pub follow: f32,
+    pub center: [f32; 2],
+    pub radius: f32,
+    pub seed: f32,
+    /// Particles flow either way along their line, half each.
+    pub both_ways: bool,
+    /// Pole pairs, the regions they gather in and how hard (0 = anywhere
+    /// on the ring), a region's width (radians).
+    pub pairs: f32,
+    pub regions: f32,
+    pub cluster: f32,
+    pub region_size: f32,
+    /// A pair's pole separation (radians on the ring) and how much it
+    /// varies (0..1).
+    pub span: f32,
+    pub span_var: f32,
+    /// How deep under the ring the poles sit (fraction of the radius):
+    /// deeper = rounder, taller loops.
+    pub depth: f32,
+    /// Share of pairs with no partner — open lines, streamers.
+    pub open: f32,
+    /// Re-home every newborn particle onto a pole, on a ring this many px
+    /// round it (0 = leave births where the emitter put them). A particle
+    /// born on a pole flows AWAY from it along its line, so the loops are
+    /// bundles rooted at their footpoints.
+    pub foot: f32,
+    /// With `foot`, how many lines leave each pole (0 = any direction, a
+    /// haze). Many particles on the SAME line is what draws a crisp thread.
+    pub strands: f32,
+    /// With `foot`, the cone (degrees) a pole's lines leave in, measured
+    /// from the line to its partner, on the outward side. A lone pair's
+    /// lines are circles through both poles, so this bounds the loop
+    /// height: 90 = a semicircle, the tallest loop half the separation.
+    pub fan: f32,
+    /// Share of pairs sat INSIDE the ring at any angle — loops across the
+    /// face, as if seen from above.
+    pub fill: f32,
+    /// With `foot`, a particle feels only the pole it was born on and
+    /// that pole's partner, so its line is a clean arc (or a straight ray
+    /// off an unpaired pole) however crowded the ring is. Off, every pole
+    /// pulls on it and the lines tangle like a real field.
+    pub own_pair: bool,
+    /// 0 = every pole on the ring (flat, side-on arches); 1 = poles all
+    /// over a SPHERE of that radius, seen from the front. Particles then
+    /// carry a depth: loops stand off the surface, lie foreshortened
+    /// across the face, and a Render's `occlude` hides the ones behind the
+    /// disc. (Plasma's `depth`.)
+    pub sphere: f32,
+}
+
+impl Default for FieldLinesParams {
+    fn default() -> Self {
+        FieldLinesParams {
+            strength: 1.5,
+            follow: 1.0,
+            center: [960.0, 540.0],
+            radius: 300.0,
+            seed: 0.0,
+            both_ways: true,
+            pairs: 24.0,
+            regions: 6.0,
+            cluster: 0.8,
+            region_size: 0.3,
+            span: 0.25,
+            span_var: 0.6,
+            depth: 0.04,
+            open: 0.2,
+            foot: 0.0,
+            strands: 0.0,
+            fan: 100.0,
+            fill: 0.0,
+            own_pair: false,
+            sphere: 0.0,
+        }
+    }
+}
+
+macro_rules! force_enum {
+    ($(#[$m:meta])* $vis:vis enum $name:ident) => {
+        $(#[$m])*
+        $vis enum $name {
+            Gravity(Gravity),
+            Radial(Radial),
+            Vortex(Vortex),
+            Drag(Drag),
+            Turbulence(Turbulence),
+            Attractor(Attractor),
+            Kill(Kill),
+            FieldLines(FieldLinesParams),
+        }
+    };
+}
+
+force_enum! {
+    /// A force: one record per kind, so each carries only the numbers it
+    /// reads. Every variant packs into the same four-vec4 GPU record
+    /// ([`Force::flat`]); a kind switch goes through [`Force::convert`].
+    /// Loads the old flat shape (`{"kind": "Radial", "radius": ..}`) too.
+    #[derive(Clone, Debug, PartialEq)]
+    #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(from = "ForceDe"))]
+    pub enum Force
+}
+
+#[cfg(feature = "serde")]
+force_enum! {
+    /// [`Force`]'s own shape, for the loader.
+    #[derive(serde::Deserialize)]
+    enum ForceTagged
+}
+
+/// What a saved force may look like: today's tagged record, or the flat
+/// one-struct-for-every-kind shape it replaced.
+#[cfg(feature = "serde")]
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum ForceDe {
+    New(ForceTagged),
+    Old(Flat),
+}
+
+#[cfg(feature = "serde")]
+impl From<ForceDe> for Force {
+    fn from(d: ForceDe) -> Force {
+        match d {
+            ForceDe::Old(f) => Force::from(f),
+            ForceDe::New(t) => match t {
+                ForceTagged::Gravity(x) => Force::Gravity(x),
+                ForceTagged::Radial(x) => Force::Radial(x),
+                ForceTagged::Vortex(x) => Force::Vortex(x),
+                ForceTagged::Drag(x) => Force::Drag(x),
+                ForceTagged::Turbulence(x) => Force::Turbulence(x),
+                ForceTagged::Attractor(x) => Force::Attractor(x),
+                ForceTagged::Kill(x) => Force::Kill(x),
+                ForceTagged::FieldLines(x) => Force::FieldLines(x),
+            },
+        }
+    }
+}
+
+impl Default for Force {
+    fn default() -> Self {
+        Force::Gravity(Gravity::default())
+    }
+}
+
+impl Force {
+    /// A fresh force of `kind`, at its defaults.
+    pub fn of(kind: ForceKind) -> Force {
         match kind {
-            ForceKind::Gravity => f.strength = 0.1,
-            // Reach 0 = everywhere: a fresh force acts wherever the
-            // particles are, rather than silently stopping at 300 px.
-            ForceKind::Radial | ForceKind::Vortex => {
-                f.strength = 0.2;
-                f.radius = 0.0;
+            ForceKind::Gravity => Force::Gravity(Gravity::default()),
+            ForceKind::Radial => Force::Radial(Radial::default()),
+            ForceKind::Vortex => Force::Vortex(Vortex::default()),
+            ForceKind::Drag => Force::Drag(Drag::default()),
+            ForceKind::Turbulence => Force::Turbulence(Turbulence::default()),
+            ForceKind::FieldLines => Force::FieldLines(FieldLinesParams::default()),
+            ForceKind::Kill => Force::Kill(Kill::default()),
+            ForceKind::Attractor => Force::Attractor(Attractor::default()),
+        }
+    }
+
+    pub fn kind(&self) -> ForceKind {
+        match self {
+            Force::Gravity(_) => ForceKind::Gravity,
+            Force::Radial(_) => ForceKind::Radial,
+            Force::Vortex(_) => ForceKind::Vortex,
+            Force::Drag(_) => ForceKind::Drag,
+            Force::Turbulence(_) => ForceKind::Turbulence,
+            Force::Attractor(_) => ForceKind::Attractor,
+            Force::Kill(_) => ForceKind::Kill,
+            Force::FieldLines(_) => ForceKind::FieldLines,
+        }
+    }
+
+    /// The strength, where the kind has one.
+    pub fn strength(&self) -> Option<f32> {
+        match self {
+            Force::Gravity(x) => Some(x.strength),
+            Force::Radial(x) => Some(x.strength),
+            Force::Vortex(x) => Some(x.strength),
+            Force::Drag(x) => Some(x.strength),
+            Force::Turbulence(x) => Some(x.strength),
+            Force::Attractor(x) => Some(x.strength),
+            Force::FieldLines(x) => Some(x.strength),
+            Force::Kill(_) => None,
+        }
+    }
+
+    pub fn strength_mut(&mut self) -> Option<&mut f32> {
+        match self {
+            Force::Gravity(x) => Some(&mut x.strength),
+            Force::Radial(x) => Some(&mut x.strength),
+            Force::Vortex(x) => Some(&mut x.strength),
+            Force::Drag(x) => Some(&mut x.strength),
+            Force::Turbulence(x) => Some(&mut x.strength),
+            Force::Attractor(x) => Some(&mut x.strength),
+            Force::FieldLines(x) => Some(&mut x.strength),
+            Force::Kill(_) => None,
+        }
+    }
+
+    /// The centre, where the kind has one.
+    pub fn center_mut(&mut self) -> Option<&mut [f32; 2]> {
+        match self {
+            Force::Radial(x) => Some(&mut x.center),
+            Force::Vortex(x) => Some(&mut x.center),
+            Force::Attractor(x) => Some(&mut x.center),
+            Force::Kill(x) => Some(&mut x.center),
+            Force::FieldLines(x) => Some(&mut x.center),
+            Force::Gravity(_) | Force::Drag(_) | Force::Turbulence(_) => None,
+        }
+    }
+
+    /// A reach (0 = everywhere), where the kind has one.
+    fn reach_mut(&mut self) -> Option<&mut f32> {
+        match self {
+            Force::Radial(x) => Some(&mut x.reach),
+            Force::Vortex(x) => Some(&mut x.reach),
+            Force::Attractor(x) => Some(&mut x.reach),
+            _ => None,
+        }
+    }
+
+    /// This force as another kind: that kind's defaults, with the
+    /// strength, centre and reach carried across where both have them.
+    pub fn convert(&self, to: ForceKind) -> Force {
+        if to == self.kind() {
+            return self.clone();
+        }
+        let mut src = self.clone();
+        let mut out = Force::of(to);
+        // Strength only between kinds that mean the same thing by it: a
+        // drag's share or a field's speed is not an acceleration.
+        let accel = |k: ForceKind| matches!(k, ForceKind::Gravity | ForceKind::Radial | ForceKind::Vortex | ForceKind::Attractor);
+        if accel(self.kind()) && accel(to) {
+            if let (Some(a), Some(b)) = (src.strength(), out.strength_mut()) {
+                *b = a;
             }
-            ForceKind::Drag => f.strength = 0.05,
-            ForceKind::Turbulence => {
-                f.strength = 2.0;
-                f.follow = 1.0;
+        }
+        if let (Some(a), Some(b)) = (src.center_mut().copied(), out.center_mut()) {
+            *b = a;
+        }
+        if let (Some(a), Some(b)) = (src.reach_mut().copied(), out.reach_mut()) {
+            *b = a;
+        }
+        out
+    }
+
+    /// The flat record the GPU table is packed from (and the old on-disk
+    /// shape): every kind lands its numbers in the lanes it always used.
+    fn flat(&self) -> Flat {
+        let mut f = Flat { kind: self.kind(), ..Default::default() };
+        match self {
+            Force::Gravity(x) => {
+                f.strength = x.strength;
+                f.direction = x.direction;
             }
-            ForceKind::FieldLines => f.strength = 1.5,
-            ForceKind::Kill => f.radius = 280.0,
-            ForceKind::Attractor => {
-                f.strength = 0.5;
-                f.radius = 0.0;
-                f.scale = 40.0;
+            Force::Radial(x) => {
+                (f.strength, f.center, f.radius, f.invert) = (x.strength, x.center, x.reach, x.pull);
+            }
+            Force::Vortex(x) => {
+                (f.strength, f.center, f.radius, f.invert) = (x.strength, x.center, x.reach, x.clockwise);
+            }
+            Force::Drag(x) => f.strength = x.strength,
+            Force::Turbulence(x) => {
+                (f.strength, f.scale, f.speed, f.follow, f.seed) = (x.strength, x.scale, x.speed, x.follow, x.seed);
+            }
+            Force::Attractor(x) => {
+                (f.strength, f.center, f.scale, f.radius, f.invert) = (x.strength, x.center, x.core, x.reach, x.push);
+            }
+            Force::Kill(x) => {
+                (f.kill_shape, f.center, f.radius, f.size, f.age, f.invert) =
+                    (x.shape, x.center, x.radius, x.size, x.age, x.invert);
+            }
+            Force::FieldLines(x) => {
+                f.strength = x.strength;
+                f.follow = x.follow;
+                f.center = x.center;
+                f.radius = x.radius;
+                f.seed = x.seed;
+                f.both_ways = x.both_ways;
+                f.pairs = x.pairs;
+                f.regions = x.regions;
+                f.cluster = x.cluster;
+                f.region_size = x.region_size;
+                f.span = x.span;
+                f.span_var = x.span_var;
+                f.depth = x.depth;
+                f.open = x.open;
+                f.foot = x.foot;
+                f.strands = x.strands;
+                f.fan = x.fan;
+                f.fill = x.fill;
+                f.own_pair = x.own_pair;
+                f.sphere = x.sphere;
             }
         }
         f
+    }
+}
+
+/// The old flat shape, read into its kind's record.
+impl From<Flat> for Force {
+    fn from(f: Flat) -> Force {
+        match f.kind {
+            ForceKind::Gravity => Force::Gravity(Gravity { strength: f.strength, direction: f.direction }),
+            ForceKind::Radial => Force::Radial(Radial { strength: f.strength, center: f.center, reach: f.radius, pull: f.invert }),
+            ForceKind::Vortex => {
+                Force::Vortex(Vortex { strength: f.strength, center: f.center, reach: f.radius, clockwise: f.invert })
+            }
+            ForceKind::Drag => Force::Drag(Drag { strength: f.strength }),
+            ForceKind::Turbulence => Force::Turbulence(Turbulence {
+                strength: f.strength,
+                scale: f.scale,
+                speed: f.speed,
+                follow: f.follow,
+                seed: f.seed,
+            }),
+            ForceKind::Attractor => Force::Attractor(Attractor {
+                strength: f.strength,
+                center: f.center,
+                core: f.scale,
+                reach: f.radius,
+                push: f.invert,
+            }),
+            ForceKind::Kill => Force::Kill(Kill {
+                shape: f.kill_shape,
+                center: f.center,
+                radius: f.radius,
+                size: f.size,
+                age: f.age,
+                invert: f.invert,
+            }),
+            ForceKind::FieldLines => Force::FieldLines(FieldLinesParams {
+                strength: f.strength,
+                follow: f.follow,
+                center: f.center,
+                radius: f.radius,
+                seed: f.seed,
+                both_ways: f.both_ways,
+                pairs: f.pairs,
+                regions: f.regions,
+                cluster: f.cluster,
+                region_size: f.region_size,
+                span: f.span,
+                span_var: f.span_var,
+                depth: f.depth,
+                open: f.open,
+                foot: f.foot,
+                strands: f.strands,
+                fan: f.fan,
+                fill: f.fill,
+                own_pair: f.own_pair,
+                sphere: f.sphere,
+            }),
+        }
     }
 }
 
@@ -522,7 +988,7 @@ impl Default for RenderParams {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum PNode {
     Emit(EmitParams),
-    Force(ForceParams),
+    Force(Force),
     Merge,
     Render(RenderParams),
 }
@@ -537,7 +1003,7 @@ impl PNode {
     /// Every kind, freshly made — what the add menu and the tests walk.
     pub fn catalog() -> Vec<PNode> {
         let mut v = vec![PNode::Emit(EmitParams::default())];
-        v.extend(ForceKind::ALL.iter().map(|k| PNode::Force(ForceParams::of(*k))));
+        v.extend(ForceKind::ALL.iter().map(|k| PNode::Force(Force::of(*k))));
         v.push(PNode::Merge);
         v.push(PNode::Render(RenderParams::default()));
         v
@@ -546,7 +1012,7 @@ impl PNode {
     pub fn name(&self) -> &'static str {
         match self {
             PNode::Emit(_) => "Emit",
-            PNode::Force(f) => match f.kind {
+            PNode::Force(f) => match f.kind() {
                 ForceKind::Gravity => "Gravity",
                 ForceKind::Radial => "Radial",
                 ForceKind::Vortex => "Vortex",
@@ -847,7 +1313,8 @@ impl ParticlesParams {
         forces.truncate(MAX_FORCES);
         let mut charges: Vec<[f32; 5]> = Vec::new();
         for (j, (_, id)) in forces.iter().enumerate() {
-            let Some(PNode::Force(f)) = self.graph.nodes.get(id) else { continue };
+            let Some(PNode::Force(force)) = self.graph.nodes.get(id) else { continue };
+            let f = &force.flat();
             let seed = (fin(f.seed, -1e6, 1e6).floor() as i64 as u32)
                 .wrapping_mul(7919)
                 .wrapping_add(salt.wrapping_mul(104729));
@@ -996,7 +1463,7 @@ impl ParticlesParams {
 
 /// Place a Field Lines force's poles: `pairs` ± pairs under the ring,
 /// gathered into regions, a share of them left unpaired (open lines).
-fn field_charges(f: &ForceParams, seed: u32, out: &mut Vec<[f32; 5]>) {
+fn field_charges(f: &Flat, seed: u32, out: &mut Vec<[f32; 5]>) {
     let pairs = fin(f.pairs, 0.0, 256.0).floor() as u32;
     let regions = fin(f.regions, 1.0, 256.0).floor() as u32;
     let r = fin(f.radius, 1.0, 1e6) * (1.0 - fin(f.depth, 0.0, 0.95));
@@ -1185,8 +1652,8 @@ fn fountain() -> ParticleGraph {
                 spread: 25.0,
                 ..Default::default()
             }),
-            PNode::Force(ForceParams { kind: ForceKind::Gravity, strength: 0.15, direction: -90.0, ..Default::default() }),
-            PNode::Force(ForceParams::of(ForceKind::Drag)),
+            PNode::Force(Force::Gravity(Gravity { strength: 0.15, direction: -90.0 })),
+            PNode::Force(Force::of(ForceKind::Drag)),
             PNode::Render(RenderParams { fade_in: 0.02, ..Default::default() }),
         ],
         0.0,
@@ -1209,15 +1676,14 @@ fn smoke() -> ParticleGraph {
                 spread: 20.0,
                 ..Default::default()
             }),
-            PNode::Force(ForceParams {
-                kind: ForceKind::Turbulence,
+            PNode::Force(Force::Turbulence(Turbulence {
                 strength: 2.5,
                 scale: 260.0,
                 speed: 0.015,
                 follow: 1.0,
                 ..Default::default()
-            }),
-            PNode::Force(ForceParams { kind: ForceKind::Drag, strength: 0.02, ..Default::default() }),
+            })),
+            PNode::Force(Force::Drag(Drag { strength: 0.02 })),
             PNode::Render(RenderParams {
                 color: [0.7, 0.75, 0.8],
                 color_end: [0.2, 0.22, 0.25],
@@ -1247,9 +1713,9 @@ fn vortex() -> ParticleGraph {
                 speed: 0.5,
                 ..Default::default()
             }),
-            PNode::Force(ForceParams { kind: ForceKind::Vortex, strength: 0.08, radius: 0.0, ..Default::default() }),
-            PNode::Force(ForceParams { kind: ForceKind::Radial, strength: -0.05, radius: 0.0, ..Default::default() }),
-            PNode::Force(ForceParams { kind: ForceKind::Drag, strength: 0.03, ..Default::default() }),
+            PNode::Force(Force::Vortex(Vortex { strength: 0.08, reach: 0.0, ..Default::default() })),
+            PNode::Force(Force::Radial(Radial { strength: -0.05, reach: 0.0, ..Default::default() })),
+            PNode::Force(Force::Drag(Drag { strength: 0.03 })),
             PNode::Render(RenderParams {
                 color: [0.5, 0.8, 1.0],
                 color_end: [0.2, 0.3, 1.0],
@@ -1284,8 +1750,7 @@ fn corona() -> ParticleGraph {
                 spread: 0.0,
                 ..Default::default()
             }),
-            PNode::Force(ForceParams {
-                kind: ForceKind::FieldLines,
+            PNode::Force(Force::FieldLines(FieldLinesParams {
                 center: c,
                 radius: r,
                 strength: 1.2,
@@ -1305,9 +1770,8 @@ fn corona() -> ParticleGraph {
                 own_pair: true,
                 seed: 3.0,
                 ..Default::default()
-            }),
-            PNode::Force(ForceParams {
-                kind: ForceKind::Turbulence,
+            })),
+            PNode::Force(Force::Turbulence(Turbulence {
                 // Slow: a particle keeps the push it was given, so a field
                 // that changes within a line's travel time reads as a
                 // ripple along the line rather than a sway of it.
@@ -1316,7 +1780,7 @@ fn corona() -> ParticleGraph {
                 speed: 0.002,
                 follow: 1.0,
                 ..Default::default()
-            }),
+            })),
             PNode::Render(RenderParams {
                 color: [1.0, 0.36, 0.06],
                 color_end: [1.0, 0.24, 0.03],
@@ -1395,9 +1859,9 @@ mod tests {
         let mut b = Builder::new();
         let e1 = b.add(PNode::Emit(EmitParams::default()), [0.0, 0.0]);
         let e2 = b.add(PNode::Emit(EmitParams::default()), [200.0, 0.0]);
-        let g = b.add(PNode::Force(ForceParams::of(ForceKind::Gravity)), [0.0, 100.0]);
+        let g = b.add(PNode::Force(Force::of(ForceKind::Gravity)), [0.0, 100.0]);
         let m = b.add(PNode::Merge, [100.0, 200.0]);
-        let d = b.add(PNode::Force(ForceParams::of(ForceKind::Drag)), [100.0, 300.0]);
+        let d = b.add(PNode::Force(Force::of(ForceKind::Drag)), [100.0, 300.0]);
         let r = b.add(PNode::Render(RenderParams::default()), [100.0, 400.0]);
         b.wire(e1, g, 0);
         b.wire(g, m, 0);
@@ -1425,7 +1889,14 @@ mod tests {
         let strength = |kind: ForceKind, invert: bool| {
             let mut b = Builder::new();
             let e = b.add(PNode::Emit(EmitParams::default()), [0.0, 0.0]);
-            let f = b.add(PNode::Force(ForceParams { invert, ..ForceParams::of(kind) }), [0.0, 100.0]);
+            let mut force = Force::of(kind);
+            match &mut force {
+                Force::Radial(x) => x.pull = invert,
+                Force::Vortex(x) => x.clockwise = invert,
+                Force::Attractor(x) => x.push = invert,
+                _ => {}
+            }
+            let f = b.add(PNode::Force(force), [0.0, 100.0]);
             let r = b.add(PNode::Render(RenderParams::default()), [0.0, 200.0]);
             b.wire(e, f, 0);
             b.wire(f, r, 0);
@@ -1437,10 +1908,10 @@ mod tests {
         }
         assert_eq!(strength(ForceKind::Gravity, true), strength(ForceKind::Gravity, false));
         // A fresh Radial / Vortex reaches everywhere.
-        assert_eq!(ForceParams::of(ForceKind::Radial).radius, 0.0);
-        assert_eq!(ForceParams::of(ForceKind::Vortex).radius, 0.0);
-        let a = ForceParams::of(ForceKind::Attractor);
-        assert_eq!((a.radius, a.scale), (0.0, 40.0));
+        assert_eq!(Radial::default().reach, 0.0);
+        assert_eq!(Vortex::default().reach, 0.0);
+        let a = Attractor::default();
+        assert_eq!((a.reach, a.core), (0.0, 40.0));
         // Kill keeps its code: the kernel's if-chain matches on it.
         assert_eq!(ForceKind::Kill.code(), 6.0);
         assert_eq!(ForceKind::Attractor.code(), 7.0);
@@ -1450,26 +1921,26 @@ mod tests {
     /// a box's size (or the age) in b+2.xy, a Frame the node's format.
     #[test]
     fn kill_shapes_pack_into_the_record() {
-        let pack = |f: ForceParams| {
+        let pack = |f: Kill| {
             let mut b = Builder::new();
             let e = b.add(PNode::Emit(EmitParams::default()), [0.0, 0.0]);
-            let k = b.add(PNode::Force(f), [0.0, 100.0]);
+            let k = b.add(PNode::Force(Force::Kill(f)), [0.0, 100.0]);
             b.wire(e, k, 0);
             let p = ParticlesParams { size: (640, 360), ..with(b.g) };
             let s = p.compile(1.0).sim;
             let v = |i: usize| -> [f32; 4] { s[(FORCE_BASE + i) * 4..(FORCE_BASE + i) * 4 + 4].try_into().unwrap() };
             (v(0), v(1), v(2), v(3))
         };
-        let kill = ForceParams::of(ForceKind::Kill);
+        let kill = Kill::default();
         let (a, b1, _, d) = pack(kill.clone());
         assert_eq!(a[0], ForceKind::Kill.code());
         assert_eq!((b1[3], d[1], d[3]), (280.0, 0.0, 0.0), "circle: radius, kill inside");
         let (_, b1, c, d) =
-            pack(ForceParams { kill_shape: KillShape::Box, center: [10.0, 20.0], size: [30.0, 40.0], invert: true, ..kill.clone() });
+            pack(Kill { shape: KillShape::Box, center: [10.0, 20.0], size: [30.0, 40.0], invert: true, ..kill.clone() });
         assert_eq!((b1[0], b1[1], c[0], c[1], d[1], d[3]), (10.0, 20.0, 30.0, 40.0, 1.0, 1.0));
-        let (_, b1, c, d) = pack(ForceParams { kill_shape: KillShape::Frame, ..kill.clone() });
+        let (_, b1, c, d) = pack(Kill { shape: KillShape::Frame, ..kill.clone() });
         assert_eq!((b1[0], b1[1], c[0], c[1], d[3]), (320.0, 180.0, 640.0, 360.0, 2.0), "the node's own format");
-        let (_, _, c, d) = pack(ForceParams { kill_shape: KillShape::Age, age: 12.0, ..kill });
+        let (_, _, c, d) = pack(Kill { shape: KillShape::Age, age: 12.0, ..kill });
         assert_eq!((c[0], d[3]), (12.0, 3.0));
     }
 
@@ -1513,6 +1984,44 @@ mod tests {
         assert_eq!(&u[56..64], &[1.0, 2.0, 3.0, 4.0, 0.5, 0.5, 0.5, 9.0]);
     }
 
+    /// A kind switch keeps the strength (between pushes), the centre and
+    /// the reach; everything else is the new kind's defaults.
+    #[test]
+    fn a_kind_switch_carries_strength_centre_and_reach() {
+        let r = Force::Radial(Radial { strength: 0.7, center: [10.0, 20.0], reach: 300.0, pull: true });
+        let Force::Attractor(a) = r.convert(ForceKind::Attractor) else { panic!() };
+        assert_eq!((a.strength, a.center, a.reach, a.core, a.push), (0.7, [10.0, 20.0], 300.0, 40.0, false));
+        let Force::Kill(k) = r.convert(ForceKind::Kill) else { panic!() };
+        assert_eq!((k.center, k.radius), ([10.0, 20.0], Kill::default().radius));
+        let Force::Drag(d) = r.convert(ForceKind::Drag) else { panic!() };
+        assert_eq!(d.strength, Drag::default().strength, "a share is not an acceleration");
+        assert_eq!(r.convert(ForceKind::Radial), r);
+    }
+
+    /// The old flat shape loads into the per-kind record and packs the
+    /// same table; the new shape round-trips.
+    #[cfg(feature = "serde")]
+    #[test]
+    fn the_old_flat_force_shape_still_loads() {
+        let old = r#"{"Force": {"kind": "Radial", "strength": -0.3, "center": [1.0, 2.0], "radius": 50.0, "invert": true}}"#;
+        let n: PNode = serde_json::from_str(old).unwrap();
+        assert_eq!(n, PNode::Force(Force::Radial(Radial { strength: -0.3, center: [1.0, 2.0], reach: 50.0, pull: true })));
+        let n: PNode = serde_json::from_str(r#"{"Force": {"kind": "Kill", "kill_shape": "Frame"}}"#).unwrap();
+        let PNode::Force(Force::Kill(k)) = n else { panic!() };
+        assert_eq!((k.shape, k.radius), (KillShape::Frame, 300.0));
+        // Missing fields take the flat struct's defaults, as they always did.
+        let n: PNode = serde_json::from_str(r#"{"Force": {"kind": "Vortex"}}"#).unwrap();
+        let PNode::Force(Force::Vortex(v)) = n else { panic!() };
+        assert_eq!(v.reach, 300.0);
+        for f in ForceKind::ALL.map(Force::of) {
+            let j = serde_json::to_string(&PNode::Force(f.clone())).unwrap();
+            assert_eq!(serde_json::from_str::<PNode>(&j).unwrap(), PNode::Force(f.clone()), "{j}");
+            // Every record packs exactly as its old flat self.
+            let back: Force = Force::from(f.flat());
+            assert_eq!(back, f);
+        }
+    }
+
     #[test]
     fn quality_is_not_an_exposure() {
         let a = with(fountain());
@@ -1527,8 +2036,8 @@ mod tests {
     #[test]
     fn a_cycle_or_a_dangling_wire_is_harmless() {
         let mut b = Builder::new();
-        let f1 = b.add(PNode::Force(ForceParams::default()), [0.0, 0.0]);
-        let f2 = b.add(PNode::Force(ForceParams::default()), [0.0, 0.0]);
+        let f1 = b.add(PNode::Force(Force::default()), [0.0, 0.0]);
+        let f2 = b.add(PNode::Force(Force::default()), [0.0, 0.0]);
         b.wire(f1, f2, 0);
         b.wire(f2, f1, 0);
         b.g.edges.insert((99, 0), 1234);
@@ -1554,13 +2063,13 @@ mod tests {
 
     #[test]
     fn field_poles_are_paired_unless_open() {
-        let f = ForceParams { pairs: 10.0, open: 0.0, ..ForceParams::of(ForceKind::FieldLines) };
+        let f = Flat { pairs: 10.0, open: 0.0, ..Force::of(ForceKind::FieldLines).flat() };
         let mut v = Vec::new();
         field_charges(&f, 1, &mut v);
         assert_eq!(v.len(), 20);
         assert!(v.iter().map(|c| c[3]).sum::<f32>().abs() < 1e-6, "balanced");
         assert!(v.iter().all(|c| c[2] == 0.0), "flat unless on a sphere");
-        let f = ForceParams { open: 1.0, ..f };
+        let f = Flat { open: 1.0, ..f };
         let mut v = Vec::new();
         field_charges(&f, 1, &mut v);
         assert_eq!(v.len(), 10);

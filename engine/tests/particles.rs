@@ -12,7 +12,7 @@ use engine::color::Colorspace;
 use engine::compositor::Compositor;
 use engine::graph::{Graph, NodeKind, PNode, ParticlesParams};
 use engine::nodes::particles::{
-    EmitParams, EmitShape, ForceKind, ForceParams, KillShape, ParticleGraph, RenderBlend, RenderMode, RenderParams, PRESETS,
+    EmitParams, EmitShape, Force, ForceKind, Gravity, Kill, KillShape, ParticleGraph, RenderBlend, RenderMode, RenderParams, PRESETS,
 };
 use engine::timing::GpuTimer;
 use half::f16;
@@ -204,7 +204,9 @@ fn a_look_edit_redraws_without_simulating_and_nothing_recompiles() {
     if let Some(NodeKind::Particles(p)) = g3.nodes.get_mut(&1) {
         for n in p.graph.nodes.values_mut() {
             if let PNode::Force(f) = n {
-                f.strength *= 2.0;
+                if let Some(s) = f.strength_mut() {
+                    *s *= 2.0;
+                }
             }
         }
     }
@@ -248,15 +250,13 @@ fn small_corona(sphere: f32, occlude: bool) -> (ParticlesParams, [f32; 2], f32) 
                 e.size = [e.size[0] * k, e.size[1] * k];
                 e.rate *= 0.3;
             }
-            PNode::Force(f) => {
+            PNode::Force(Force::FieldLines(f)) => {
                 f.center = scale(f.center);
                 f.radius *= k;
-                f.scale *= k;
-                if f.kind == ForceKind::FieldLines {
-                    f.strength *= k;
-                    f.sphere = sphere;
-                }
+                f.strength *= k;
+                f.sphere = sphere;
             }
+            PNode::Force(Force::Turbulence(f)) => f.scale *= k,
             PNode::Render(rn) => {
                 rn.occlude = occlude;
                 rn.disc_center = [cx, cy];
@@ -358,9 +358,11 @@ fn an_attractor_pulls_a_ring_in() {
             ..Default::default()
         })];
         if attract {
-            nodes.push(PNode::Force(ForceParams { center: c, ..ForceParams::of(ForceKind::Attractor) }));
+            let mut a = Force::of(ForceKind::Attractor);
+            *a.center_mut().unwrap() = c;
+            nodes.push(PNode::Force(a));
         }
-        nodes.push(PNode::Force(ForceParams { center: c, radius: 8.0, ..ForceParams::of(ForceKind::Kill) }));
+        nodes.push(PNode::Force(Force::Kill(Kill { center: c, radius: 8.0, ..Default::default() })));
         nodes.push(PNode::Render(RenderParams::default()));
         let mut comp = Compositor::new(ctx.device.clone(), ctx.queue.clone(), 1);
         let px = frame(&ctx, &mut comp, &at(alone(chained(nodes), W, H), 60.0), W, H);
@@ -391,10 +393,10 @@ fn a_frame_kill_takes_what_leaves_the_canvas() {
                 spread: 10.0,
                 ..Default::default()
             }),
-            PNode::Force(ForceParams { strength: 0.1, ..ForceParams::of(ForceKind::Gravity) }),
+            PNode::Force(Force::Gravity(Gravity { strength: 0.1, ..Default::default() })),
         ];
         if kill {
-            nodes.push(PNode::Force(ForceParams { kill_shape: KillShape::Frame, ..ForceParams::of(ForceKind::Kill) }));
+            nodes.push(PNode::Force(Force::Kill(Kill { shape: KillShape::Frame, ..Default::default() })));
         }
         nodes.push(PNode::Render(RenderParams::default()));
         let mut comp = Compositor::new(ctx.device.clone(), ctx.queue.clone(), 1);

@@ -17,7 +17,7 @@
             "preroll": 150.0,
             "substeps": 1.0,
             "quality": 1.0,
-            "alpha": 0.0,
+            "alpha": 1.0,
             "graph": {
               "nodes": {
                 "1": {
@@ -43,71 +43,50 @@
                     "spots": 0.0,
                     "spot_size": 0.05,
                     "clump": 1.0,
-                    "seed": 0.0
+                    "seed": 0.0,
+                    "burst": 0.0,
+                    "burst_at": 0.0,
+                    "burst_every": 0.0
                   }
                 },
                 "2": {
                   "Force": {
-                    "kind": "FieldLines",
-                    "strength": 1.2,
-                    "direction": -90.0,
-                    "center": [
-                      960.0,
-                      540.0
-                    ],
-                    "radius": 300.0,
-                    "scale": 200.0,
-                    "speed": 0.02,
-                    "follow": 1.0,
-                    "seed": 3.0,
-                    "invert": false,
-                    "both_ways": true,
-                    "pairs": 230.0,
-                    "regions": 14.0,
-                    "cluster": 0.7,
-                    "region_size": 0.3,
-                    "span": 0.2,
-                    "span_var": 0.8,
-                    "depth": 0.01,
-                    "open": 0.36,
-                    "foot": 3.0,
-                    "strands": 12.0,
-                    "fan": 125.0,
-                    "fill": 0.0,
-                    "own_pair": true,
-                    "sphere": 1.0
+                    "FieldLines": {
+                      "strength": 1.2,
+                      "follow": 1.0,
+                      "center": [
+                        960.0,
+                        540.0
+                      ],
+                      "radius": 300.0,
+                      "seed": 3.0,
+                      "both_ways": true,
+                      "pairs": 230.0,
+                      "regions": 14.0,
+                      "cluster": 0.7,
+                      "region_size": 0.3,
+                      "span": 0.2,
+                      "span_var": 0.8,
+                      "depth": 0.01,
+                      "open": 0.36,
+                      "foot": 3.0,
+                      "strands": 12.0,
+                      "fan": 125.0,
+                      "fill": 0.0,
+                      "own_pair": true,
+                      "sphere": 1.0
+                    }
                   }
                 },
                 "3": {
                   "Force": {
-                    "kind": "Turbulence",
-                    "strength": 0.07,
-                    "direction": -90.0,
-                    "center": [
-                      960.0,
-                      540.0
-                    ],
-                    "radius": 300.0,
-                    "scale": 500.0,
-                    "speed": 0.002,
-                    "follow": 1.0,
-                    "seed": 0.0,
-                    "invert": false,
-                    "both_ways": true,
-                    "pairs": 24.0,
-                    "regions": 6.0,
-                    "cluster": 0.8,
-                    "region_size": 0.3,
-                    "span": 0.25,
-                    "span_var": 0.6,
-                    "depth": 0.04,
-                    "open": 0.2,
-                    "foot": 0.0,
-                    "strands": 0.0,
-                    "fan": 100.0,
-                    "fill": 0.0,
-                    "own_pair": false,
-                    "sphere": 0.0
+                    "Turbulence": {
+                      "strength": 0.07,
+                      "scale": 500.0,
+                      "speed": 0.002,
+                      "follow": 1.0,
+                      "seed": 0.0
+                    }
                   }
                 },
                 "4": {
@@ -134,7 +113,23 @@
                       960.0,
                       540.0
                     ],
-                    "disc_radius": 300.0
+                    "disc_radius": 300.0,
+                    "ramp": [],
+                    "size_life": [
+                      1.0,
+                      1.0,
+                      1.0,
+                      1.0
+                    ],
+                    "bright_life": [
+                      1.0,
+                      1.0,
+                      1.0,
+                      1.0
+                    ],
+                    "mode": "Streak",
+                    "blend": "Add",
+                    "opacity": 1.0
                   }
                 }
               },
@@ -302,6 +297,8 @@
         "kind": {
           "Glow": {
             "size": 40.0,
+            "size_y": 60.0,
+            "xy": false,
             "falloff": 0.7,
             "threshold": 0.0,
             "knee": 0.0,
