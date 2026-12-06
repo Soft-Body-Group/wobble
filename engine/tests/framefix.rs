@@ -275,7 +275,7 @@ fn the_flow_job_makes_a_bad_frame_from_its_neighbours() {
 fn a_stage_above_the_blend_runs_on_both_branches() {
     let mut g = Graph::default();
     g.nodes.insert(1, NodeKind::read(0, ""));
-    g.nodes.insert(3, NodeKind::Blur(engine::graph::BlurParams { size: 4.0, matte: false }));
+    g.nodes.insert(3, NodeKind::Blur(engine::graph::BlurParams { size: 4.0, ..Default::default() }));
     g.nodes.insert(2, NodeKind::FrameFix(FrameFixParams::new(0, 1012)));
     g.edges.insert((3, 0), 1);
     g.edges.insert((2, 0), 3);

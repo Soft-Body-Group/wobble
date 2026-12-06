@@ -97,7 +97,7 @@ fn row(ctx: &engine::GpuContext, comp: &mut Compositor, graph: &Graph) -> Vec<f3
 fn graph_with(size: f32) -> Graph {
     let mut g = Graph::default();
     g.nodes.insert(0, NodeKind::read(0, ""));
-    g.nodes.insert(1, NodeKind::Blur(BlurParams { size, matte: false }));
+    g.nodes.insert(1, NodeKind::Blur(BlurParams { size, ..Default::default() }));
     g.edges.insert((1, 0), 0);
     g.view = Some(1);
     g

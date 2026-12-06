@@ -44,6 +44,7 @@ pub enum Channel {
     OffsetG,
     OffsetB,
     BlurSize,
+    BlurSizeY,
     SoftCropL,
     SoftCropT,
     SoftCropR,

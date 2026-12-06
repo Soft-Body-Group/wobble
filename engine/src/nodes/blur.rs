@@ -25,12 +25,24 @@ pub struct BlurParams {
     /// the app (`EditorGraph::connect_out`).
     #[cfg_attr(feature = "serde", serde(default))]
     pub matte: bool,
+    /// Sigma down the picture, read only with `xy`.
+    #[cfg_attr(feature = "serde", serde(default = "default_size_y"))]
+    pub size_y: f32,
+    /// Separate sizes across (`size`) and down (`size_y`). A uniform like
+    /// the sizes: each pass already takes its own sigma.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub xy: bool,
 }
 
 impl Default for BlurParams {
     fn default() -> Self {
-        Self { size: 10.0, matte: false }
+        Self { size: 10.0, matte: false, size_y: 10.0, xy: false }
     }
+}
+
+#[cfg(feature = "serde")]
+fn default_size_y() -> f32 {
+    BlurParams::default().size_y
 }
 
 /// Reduced copies per axis: 1/4, 1/16 and 1/64.
@@ -331,8 +343,10 @@ impl StageDef for BlurParams {
 
     fn uniforms(&self, pass: usize, cx: &StageCx) -> Vec<f32> {
         // Sigma is pixels: scale with the proxy.
-        let sigma = self.size.max(0.0) * cx.proxy_scale;
-        let dir = if pass <= LEVELS { [1.0, 0.0] } else { [0.0, 1.0] };
+        let across = pass <= LEVELS;
+        let size = if across || !self.xy { self.size } else { self.size_y };
+        let sigma = size.max(0.0) * cx.proxy_scale;
+        let dir = if across { [1.0, 0.0] } else { [0.0, 1.0] };
         let k = pass % (LEVELS + 1);
         if k < LEVELS {
             // Needed when sigma (the most any pixel can take) reaches the

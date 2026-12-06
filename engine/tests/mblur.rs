@@ -218,7 +218,7 @@ fn an_upstream_stage_runs_per_sample() {
     let mut comp = setup(&ctx);
     let with_blur = |gain| {
         let mut g = graded(gain, 1.0);
-        g.nodes.insert(4, NodeKind::Blur(BlurParams { size: 2.0, matte: false }));
+        g.nodes.insert(4, NodeKind::Blur(BlurParams { size: 2.0, ..Default::default() }));
         g.edges.insert((4, 0), 1);
         g.edges.insert((MB, 0), 4);
         g

@@ -5430,7 +5430,7 @@ mod tests {
         assert!(matches!(plan.blurs[0].1, FilterKind::Defocus { depth: false, .. }));
 
         // Depth wired through a Blur, which must get a stage of its own.
-        g.nodes.insert(8, NodeKind::Blur(crate::graph::BlurParams { size: 2.0, matte: false }));
+        g.nodes.insert(8, NodeKind::Blur(crate::graph::BlurParams { size: 2.0, ..Default::default() }));
         g.edges.insert((8, 0), 4);
         g.edges.insert((7, 2), 8);
         let plan = generate(&g);

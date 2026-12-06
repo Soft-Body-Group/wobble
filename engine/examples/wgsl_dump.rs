@@ -48,8 +48,8 @@ fn main() {
     // Stage nodes: the fused side of a Blur / Dilate / Glow, masked and not,
     // plus each stage's own subtree shader.
     let stages: Vec<(&str, NodeKind, bool)> = vec![
-        ("blur", NodeKind::Blur(BlurParams { size: 7.5, matte: false }), true),
-        ("blur", NodeKind::Blur(BlurParams { size: 7.5, matte: false }), false),
+        ("blur", NodeKind::Blur(BlurParams { size: 7.5, ..Default::default() }), true),
+        ("blur", NodeKind::Blur(BlurParams { size: 7.5, ..Default::default() }), false),
         ("dilate", NodeKind::Dilate(DilateParams { amount: -2.5 }), false),
         ("glow", NodeKind::Glow(GlowParams { size: 90.0, ..Default::default() }), true),
         ("glow", NodeKind::Glow(GlowParams { size: 90.0, ..Default::default() }), false),

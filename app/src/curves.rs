@@ -538,7 +538,7 @@ pub(crate) fn ch_label(ch: Channel) -> std::borrow::Cow<'static, str> {
         EdgeSize | EdgeGain | EdgeThreshold | EdgeSoftness | MedianRadius | ConvolveMix => unreachable!(),
         HlrClip | HlrSoftness | HlrRadius | LtxClip | LtxSoftness => unreachable!(),
         StabSmooth | StabZoom => unreachable!(),
-        BlurSize | DilateAmount | SoftCropL | SoftCropT | SoftCropR | SoftCropB
+        BlurSize | BlurSizeY | DilateAmount | SoftCropL | SoftCropT | SoftCropR | SoftCropB
         | MotionBlurAngle | MotionBlurOffset | HueRotateAngle => unreachable!(),
         LutMix | LutLogMin | LutLogMax | LutDither | LutLimit => unreachable!(),
         TextX | TextY | TextSize | BurninSize | BurninMargin | BurninX | BurninY => unreachable!(),

@@ -146,7 +146,7 @@ fn graph_of(node: NodeKind, modulate: bool, mask: bool) -> Graph {
 }
 
 fn blur(size: f32) -> NodeKind {
-    NodeKind::Blur(BlurParams { size, matte: false })
+    NodeKind::Blur(BlurParams { size, ..Default::default() })
 }
 
 #[test]

@@ -109,7 +109,7 @@ fn dot(cx: usize, cy: usize, v: f32) -> Vec<[f16; 4]> {
 fn blur(size: f32) -> Graph {
     let mut g = Graph::default();
     g.nodes.insert(1, NodeKind::read(0, ""));
-    g.nodes.insert(2, NodeKind::Blur(BlurParams { size, matte: false }));
+    g.nodes.insert(2, NodeKind::Blur(BlurParams { size, ..Default::default() }));
     g.edges.insert((2, 0), 1);
     g.view = Some(2);
     g
@@ -189,4 +189,37 @@ fn flat_stays_flat_to_the_edge() {
             assert!((p[0] - 0.7).abs() < 3e-3 && (p[3] - 1.0).abs() < 3e-3, "sigma {sigma}: {p:?}");
         }
     }
+}
+
+#[test]
+fn separate_sizes_blur_each_axis_by_its_own() {
+    let Some(ctx) = ctx() else { return };
+    let mut comp = Compositor::new(ctx.device.clone(), ctx.queue.clone(), 1);
+    comp.ensure_output(W, H);
+    let (cx, cy) = (251usize, 262usize);
+    let (sx, sy) = (40.0f32, 6.0f32);
+    let v = std::f32::consts::TAU * sx * sy;
+    upload(&ctx, &mut comp, &dot(cx, cy, v));
+    let mut g = blur(sx);
+    if let Some(NodeKind::Blur(b)) = g.nodes.get_mut(&2) {
+        b.size_y = sy;
+        b.xy = true;
+    }
+    let out = render(&ctx, &mut comp, &g);
+    let mut worst = 0.0f32;
+    for y in 0..H as usize {
+        for x in 0..W as usize {
+            let (dx, dy) = (x as f32 - cx as f32, y as f32 - cy as f32);
+            let want = (-(dx * dx) / (2.0 * sx * sx) - dy * dy / (2.0 * sy * sy)).exp();
+            worst = worst.max((out[y * W as usize + x][0] - want).abs());
+        }
+    }
+    assert!(worst < 0.012, "40 across, 6 down: off the gaussian by {worst} of its peak");
+    // Off, size_y is not read.
+    if let Some(NodeKind::Blur(b)) = g.nodes.get_mut(&2) {
+        b.xy = false;
+    }
+    let round = render(&ctx, &mut comp, &g);
+    let at = |o: &[[f32; 4]], x: usize, y: usize| o[y * W as usize + x][0];
+    assert!((at(&round, cx, cy + 40) - at(&round, cx + 40, cy)).abs() < 1e-3, "linked is round");
 }
