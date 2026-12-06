@@ -3822,6 +3822,12 @@ impl NodeEditor {
     }
 
     /// How far the key strip's words are out (0 hidden .. 1 fully out).
+    /// A C-slide is in flight: its release still moves nodes into place,
+    /// so history waits for that before it records the step.
+    pub fn sliding(&self) -> bool {
+        self.slide.is_some()
+    }
+
     pub fn test_keys_reveal(&self) -> f32 {
         self.keys_reveal
     }
@@ -6935,6 +6941,10 @@ impl NodeEditor {
                     (Some(s), Some(p)) => s.update(graph, view.to_graph(p), 4.0 / zoom),
                     (s, _) => s.is_some(),
                 };
+                // A node passed jumps into the slot: glide it there.
+                for (id, d) in self.slide.as_mut().map(|s| s.take_jumps()).unwrap_or_default() {
+                    self.anim.insert(id, (d + self.anim.get(&id).map_or(Vec2::ZERO, |a| a.0), 0.0));
+                }
                 if !alive {
                     self.slide = None;
                     end_slide = true;
@@ -7424,7 +7434,9 @@ impl NodeEditor {
                 }
                 Some(DragKind::Slide) => {
                     if let Some(s) = self.slide.take() {
-                        s.finish(graph);
+                        for (id, d) in s.finish(graph) {
+                            self.anim.insert(id, (d, 0.0));
+                        }
                     }
                 }
                 Some(DragKind::AlignSwipe { start, path }) => {
@@ -10524,10 +10536,11 @@ impl NodeEditor {
                 );
             }
         }
-        // Sliding: the wire it is on, and what the held key means.
-        if let Some(s) = &self.slide {
-            let pts: Vec<Pos2> = s.rail().iter().map(|p| view.to_screen(*p)).collect();
-            painter.add(egui::Shape::line(pts, Stroke::new(5.0, theme::cable().gamma_multiply(0.25))));
+        // Sliding: a ring on the slot it will land in.
+        if let Some(at) = self.slide.as_ref().and_then(|s| s.landing()) {
+            let size = self.slide.as_ref().and_then(|s| graph.node(s.node)).map_or(1.0, |n| n.size);
+            let r = R * size * zoom_now;
+            painter.circle_stroke(view.to_screen(at), r, Stroke::new(1.5, theme::cable().gamma_multiply(0.5)));
         }
         // The lines a node drag snapped to.
         if matches!(self.drag, Some(DragKind::Node { .. })) {
@@ -13713,7 +13726,8 @@ mod ortho_hit_tests {
     }
 
     /// Hold C and drag: the node keeps to the wires and changes places in
-    /// the chain while the rest stay put; a press off a node does nothing.
+    /// the chain, swapping spots with what it passes; a press off a node
+    /// does nothing.
     #[test]
     fn c_held_slides_a_node_along_its_wires() {
         let none = egui::Modifiers::default();
@@ -13738,9 +13752,9 @@ mod ortho_hit_tests {
             rig.frames(1, vec![button(on_wire, false, none)], none);
             rig.frames(2, Vec::new(), none);
             assert_eq!((rig.g.input_of(last, 0), rig.g.input_of(grade, 0)), (Some(read), Some(last)));
-            for (n, p) in [read, grade].iter().zip(&was) {
-                assert_eq!(rig.g.node(*n).unwrap().pos, *p, "locked");
-            }
+            assert_eq!(rig.g.node(read).unwrap().pos, was[0], "the read stays");
+            assert_eq!(rig.g.node(grade).unwrap().pos, Pos2::new(320.0, 300.0), "passed, the grade took its spot");
+            assert_eq!(rig.g.node(last).unwrap().pos, was[1], "and it landed in the grade's");
             // Off any node: no marquee, no wire pulled.
             let edges = rig.g.edges.clone();
             let sock = rig.to_screen(rig.ed.stalks[&(read, out_stalk(0))].0) + Vec2::new(0.0, 3.0);

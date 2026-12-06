@@ -15090,6 +15090,7 @@ impl Gfx {
             && self.wire_drag.is_none()
             && self.patch.drag.is_none()
             && !self.eyedrop.busy()
+            && !self.node_editor.sliding()
             && self.egraph != self.undo_last
         {
             self.undo_stack.push(self.undo_last.clone());

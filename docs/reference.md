@@ -49,11 +49,14 @@ stage.
   swaps a node's inputs, a tap of R still frames. ⌘↑/⌘↓
   swaps the selected node with its parent/child in the chain (1-in-1-out
   connections only), exchanging positions with a short glide animation.
-  **Hold C and drag a node to slide it along the graph**: everything else is
+  **Hold C and drag a node to slide it along the graph**: the wiring is
   locked, the node rides the wires as they are drawn, and it is spliced into
-  whichever one it is on, live, so you reorder a chain by dragging. The gap
-  it left closes behind it, and bringing it back to where it started restores
-  the wiring exactly. At a fork, low on a branch means that branch alone and
+  whichever one it is on, live, so you reorder a chain by dragging. Each node
+  it passes jumps into the spot it left, and when you let go it drops into
+  the last free spot (a ring marks it), so the layout keeps its places and
+  only the order changes. Crossing to another branch it stays where you let
+  go instead. Bringing it back to where it started restores the wiring and
+  the places exactly. At a fork, low on a branch means that branch alone and
   up by the source means all of them. It also goes below the last node of a
   chain. Its other wires (a mask, a second input, a matte output, hidden
   patch wires) stay plugged in, and it will not enter a wire those would

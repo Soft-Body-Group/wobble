@@ -1,6 +1,7 @@
-//! Sliding a node ALONG the graph (hold `C` + drag): everything else is
-//! locked, the node rides the wires like a rail, and whichever wire it is on
-//! is the one it is spliced into. Pure graph work; `editor` supplies the wire
+//! Sliding a node ALONG the graph (hold `C` + drag): the wiring is locked,
+//! the node rides the wires like a rail, and whichever wire it is on is the
+//! one it is spliced into. Each node it passes jumps into the spot it left,
+//! so the layout's slots stay put and only the order changes. Pure graph work; `editor` supplies the wire
 //! shapes (what is drawn is what is ridden) and the pointer.
 
 use std::collections::{BTreeSet, HashMap};
@@ -61,6 +62,21 @@ pub(crate) struct Slide {
     home_kind: NodeKind,
     /// The graph with the node lifted out of its chain.
     lifted: Wires,
+    lifted_g: EditorGraph,
+    parent: u64,
+    /// The slot the node left, which the next node it passes takes, and
+    /// which it lands in when let go.
+    vacant: Pos2,
+    /// Every hop so far was along one chain, so `vacant` is where it goes.
+    slotted: bool,
+    /// Who left `vacant` (none: the node itself, at home).
+    vacated_by: Option<u64>,
+    /// Its neighbours at home: the parent, and what it fed.
+    home_near: Vec<u64>,
+    /// Nodes that are not drawn: never moved.
+    skip: BTreeSet<u64>,
+    /// Nodes jumped this update, with how far (for the editor's glide).
+    pub jumped: Vec<(u64, Vec2)>,
     rails: Vec<Rail>,
     at: usize,
     spot: Spot,
@@ -286,6 +302,7 @@ impl Slide {
             .min_by(|a, b| project(&a.1.pts, press).1.total_cmp(&project(&b.1.pts, press).1))
             .map(|(k, _)| k)?;
         let home_wires = Wires::of(g);
+        let skip = g.nodes.keys().copied().filter(|n| !usable(*n)).collect();
         Some(Self {
             node: id,
             chain_in,
@@ -295,6 +312,14 @@ impl Slide {
             home: home_wires,
             home_kind: node.kind.clone(),
             lifted: Wires::of(&b),
+            lifted_g: b,
+            parent,
+            vacant: home,
+            slotted: true,
+            vacated_by: None,
+            home_near: std::iter::once(parent).chain(consumers.iter().map(|c| c.0)).collect(),
+            skip,
+            jumped: Vec::new(),
             rails,
             at,
             spot: Spot::Home,
@@ -349,9 +374,49 @@ impl Slide {
             n.pos = pos;
         }
         if spot != self.spot {
+            self.pass(g, &spot);
             self.put(g, spot);
         }
         true
+    }
+
+    /// The node above a spot: where the node is spliced in below.
+    fn upper(&self, spot: &Spot) -> u64 {
+        match spot {
+            Spot::Home => self.parent,
+            Spot::Into { src, .. } | Spot::End { src, .. } => *src,
+        }
+    }
+
+    /// Moving from the current spot to `to`: every node passed on the way
+    /// takes the vacant slot, nearest first, and leaves its own.
+    fn pass(&mut self, g: &mut EditorGraph, to: &Spot) {
+        let (from, onto) = (self.upper(&self.spot), self.upper(to));
+        if from == onto {
+            return;
+        }
+        let passed = if let Some(mut p) = path_up(&self.lifted_g, onto, from) {
+            p.reverse(); // down the chain: the first passed is the highest
+            p
+        } else if let Some(p) = path_up(&self.lifted_g, from, onto) {
+            p // up the chain: the first passed is the lowest
+        } else {
+            // A jump between branches: no order to swap along.
+            self.slotted = false;
+            return;
+        };
+        for x in passed {
+            if g.is_dot(x) || self.skip.contains(&x) {
+                continue;
+            }
+            if let Some(n) = g.node_mut(x) {
+                let was = n.pos;
+                n.pos = self.vacant;
+                self.vacant = was;
+                self.vacated_by = Some(x);
+                self.jumped.push((x, was - n.pos));
+            }
+        }
     }
 
     fn put(&mut self, g: &mut EditorGraph, spot: Spot) {
@@ -390,9 +455,18 @@ impl Slide {
 
     /// Let go. A node that ended between two nodes of one backdrop joins it;
     /// one that left its backdrop's nodes behind leaves the backdrop.
-    pub fn finish(self, g: &mut EditorGraph) {
+    pub fn finish(mut self, g: &mut EditorGraph) -> Vec<(u64, Vec2)> {
+        // Into the slot it left (unless it crossed between branches, where
+        // that slot means nothing): the layout keeps its places.
+        if self.lands() {
+            if let Some(n) = g.node_mut(self.node) {
+                self.jumped.push((self.node, n.pos - self.vacant));
+                n.pos = self.vacant;
+            }
+        }
+        let jumps = std::mem::take(&mut self.jumped);
         let around: Vec<u64> = match &self.spot {
-            Spot::Home => return,
+            Spot::Home => return jumps,
             Spot::Into { src, dsts, .. } => std::iter::once(*src).chain(dsts.iter().map(|d| d.0)).collect(),
             Spot::End { src, .. } => vec![*src],
         };
@@ -408,12 +482,60 @@ impl Slide {
                 g.prune_groups();
             }
         }
+        jumps
     }
 
-    /// The wire being ridden, for drawing.
-    pub fn rail(&self) -> &[Pos2] {
-        &self.rails[self.at].pts
+    /// Where it lands when let go, for drawing.
+    pub fn landing(&self) -> Option<Pos2> {
+        self.lands().then_some(self.vacant)
     }
+
+    /// Is the free slot beside where the node is now? Not once it has gone
+    /// off down another branch, where that slot means nothing.
+    fn lands(&self) -> bool {
+        let near: Vec<u64> = match &self.spot {
+            Spot::Home => return true,
+            Spot::Into { src, dsts, .. } => std::iter::once(*src).chain(dsts.iter().map(|d| d.0)).collect(),
+            Spot::End { src, .. } => vec![*src],
+        };
+        self.slotted
+            && match self.vacated_by {
+                Some(x) => near.contains(&x),
+                None => near.first().is_some_and(|u| self.home_near.contains(u))
+                    && near.iter().skip(1).all(|d| self.home_near.contains(d)),
+            }
+    }
+
+    /// The glides to start: (node, offset from its new place).
+    pub fn take_jumps(&mut self) -> Vec<(u64, Vec2)> {
+        std::mem::take(&mut self.jumped)
+    }
+}
+
+/// The nodes from `from` up the wires to `to`: `from` first, `to` left out.
+/// `None` when `to` is not upstream of `from`.
+fn path_up(g: &EditorGraph, from: u64, to: u64) -> Option<Vec<u64>> {
+    let mut back: HashMap<u64, u64> = HashMap::new();
+    let mut queue = std::collections::VecDeque::from([from]);
+    while let Some(at) = queue.pop_front() {
+        if at == to {
+            let mut out = Vec::new();
+            let mut cur = back.get(&to).copied();
+            while let Some(c) = cur {
+                out.push(c);
+                cur = back.get(&c).copied();
+            }
+            out.reverse();
+            return Some(out);
+        }
+        for (d, _, s) in &g.edges {
+            if *d == at && *s != from && !back.contains_key(s) {
+                back.insert(*s, at);
+                queue.push_back(*s);
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -471,15 +593,17 @@ mod tests {
         assert!(s.update(&mut g, Pos2::new(40.0, 200.0), 1.0));
         assert_eq!(g.node(a).unwrap().pos, Pos2::new(0.0, 200.0), "it keeps to the wire");
         assert!(g == before, "unmoved, nothing rewires");
+        let at = |g: &EditorGraph, n: u64| g.node(n).unwrap().pos.y;
         assert!(s.update(&mut g, Pos2::new(40.0, 500.0), 1.0));
         assert_eq!((g.input_of(b, 0), g.input_of(a, 0), g.input_of(c, 0)), (Some(r), Some(b), Some(a)));
+        assert_eq!((at(&g, b), at(&g, c)), (200.0, 600.0), "b passed: it takes a's spot");
+        assert_eq!(s.take_jumps(), vec![(b, Vec2::new(0.0, 200.0))]);
         assert!(s.update(&mut g, Pos2::new(0.0, 700.0), 1.0));
         assert_eq!((g.input_of(c, 0), g.input_of(a, 0)), (Some(b), Some(c)), "past the last node");
-        for n in [r, b, c] {
-            assert_eq!(g.node(n).unwrap().pos, before.node(n).unwrap().pos, "the rest is locked");
-        }
+        assert_eq!((at(&g, b), at(&g, c), at(&g, r)), (200.0, 400.0, 0.0));
+        assert_eq!(s.landing(), Some(Pos2::new(0.0, 600.0)));
         assert!(s.update(&mut g, Pos2::new(0.0, 200.0), 1.0));
-        assert!(g == before, "back home is exactly as it was");
+        assert!(g == before, "back home is exactly as it was, places too");
     }
 
     #[test]
@@ -489,6 +613,9 @@ mod tests {
         s.update(&mut g, Pos2::new(0.0, 300.0), 1.0);
         assert_eq!((g.input_of(c, 0), g.input_of(b, 0)), (Some(a), Some(c)));
         assert!(!g.edges.iter().any(|e| e.2 == b));
+        assert_eq!(g.node(b).unwrap().pos.y, 600.0, "b dropped into c's spot");
+        s.finish(&mut g);
+        assert_eq!(g.node(c).unwrap().pos.y, 400.0, "c lands in b's");
     }
 
     /// A fork: into one branch low down, above the fork near its source.
@@ -509,6 +636,10 @@ mod tests {
         assert_eq!((g.input_of(n, 0), g.input_of(l, 0), g.input_of(m, 0)), (Some(r), Some(n), Some(n)));
         s.update(&mut g, Pos2::new(120.0, 240.0), 1.0);
         assert_eq!((g.input_of(n, 0), g.input_of(l, 0), g.input_of(m, 0)), (Some(r), Some(r), Some(n)));
+        assert_eq!(g.node(l).unwrap().pos, Pos2::new(-200.0, 600.0), "l went back down when n went up past it");
+        let at = g.node(n).unwrap().pos;
+        s.finish(&mut g);
+        assert_eq!(g.node(n).unwrap().pos, at, "across branches it stays where it is let go");
     }
 
     /// A node feeding two keeps feeding both while it stays put, and both
