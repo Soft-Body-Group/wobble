@@ -213,7 +213,7 @@ pub(crate) fn panel(
                     row(ui, rcx, "tile x", &mut more.tile[0], 0.0, 4.0, None);
                     row(ui, rcx, "tile y", &mut more.tile[1], 0.0, 4.0, None);
                     ui.checkbox(&mut more.fade, egui::RichText::new("fade sub-pixel octaves").small());
-                    ui.weak("loop: the evolution repeats every so many frames · tile: repeats every so many units");
+                    ui.weak("loop: the evolution repeats every so many frames; tile: repeats every so many units");
                 });
         }
         FieldNode::Advect { dir, amount, period } => {
@@ -230,7 +230,7 @@ pub(crate) fn panel(
                     ui.add_sized([40.0, 16.0], egui::Label::new(egui::RichText::new(format!("key {}", i + 1)).small()));
                     ui.add(egui::DragValue::new(&mut k[0]).speed(widgets::rated(ui, 0.002)).update_while_editing(false));
                     ui.add(egui::DragValue::new(&mut k[1]).speed(widgets::rated(ui, 0.002)).update_while_editing(false));
-                    if ui.small_button("−").on_hover_text("remove this key").clicked() {
+                    if ui.small_button("-").on_hover_text("remove this key").clicked() {
                         drop = Some(i);
                     }
                 });
@@ -266,7 +266,7 @@ pub(crate) fn panel(
             for q in &k {
                 pnt.circle_filled(pt(q[0], q[1]), 2.5, theme::cable());
             }
-            ui.weak("input x → output y, smooth through every key, flat past the ends");
+            ui.weak("input x -> output y, smooth through every key, flat past the ends");
         }
         FieldNode::Gabor { kind, scale, freq, angle, spread, seed, speed } => {
             ui.horizontal(|ui| {
@@ -285,7 +285,7 @@ pub(crate) fn panel(
         FieldNode::BiasGain { bias, gain } => {
             row(ui, rcx, "bias", bias, 0.0, 1.0, Some(1));
             row(ui, rcx, "gain", gain, 0.0, 1.0, Some(2));
-            ui.weak("0.5 is no change · the input is clamped to 0..1");
+            ui.weak("0.5 is no change; the input is clamped to 0..1");
         }
         FieldNode::Time { kind, fps, length } => {
             ui.horizontal(|ui| {

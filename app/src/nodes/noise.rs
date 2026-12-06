@@ -239,7 +239,7 @@ fn ramp_rows(ui: &mut egui::Ui, node: u64, n: &mut engine::graph::NoiseParams, s
         ui.horizontal(|ui| {
             ui.add(egui::DragValue::new(&mut st.pos).speed(widgets::rated(ui, 0.002)).range(0.0..=1.0).update_while_editing(false));
             crate::colorpicker::button(ui, (node, "ramp-stop", i), &mut st.color, spec);
-            if count > 1 && ui.small_button("−").on_hover_text("remove this stop").clicked() {
+            if count > 1 && ui.small_button("-").on_hover_text("remove this stop").clicked() {
                 drop = Some(i);
             }
         });
