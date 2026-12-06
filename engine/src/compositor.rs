@@ -1642,7 +1642,10 @@ impl Compositor {
                 self.frame_bgs = None;
             }
             let layer = self.particle_layers.get_mut(id).unwrap();
-            let c = p.compile(proxy);
+            // The full-resolution format: its own size, or what an
+            // inheriting node resolved to (the layer is at proxy).
+            let fmt = if p.inherit { ((w as f32 / proxy).round() as u32, (h as f32 / proxy).round() as u32) } else { p.size };
+            let c = p.compile_in(proxy, fmt);
             self.particle_raster.set(&self.device, &self.queue, layer, &c, p.frame());
         }
         let before = self.particle_layers.len();

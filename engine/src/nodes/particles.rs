@@ -93,7 +93,29 @@ impl ParticleGraph {
     pub fn input_of(&self, node: NodeId, port: usize) -> Option<NodeId> {
         self.edges.get(&(node, port)).copied()
     }
+
+    /// Move every centre by `d` px: a preset authored on 1920x1080 put
+    /// where the node's own format has its middle.
+    pub fn shift(&mut self, d: [f32; 2]) {
+        for n in self.nodes.values_mut() {
+            let mv = |c: &mut [f32; 2]| *c = [c[0] + d[0], c[1] + d[1]];
+            match n {
+                PNode::Emit(e) => mv(&mut e.center),
+                PNode::Force(f) => {
+                    if let Some(c) = f.center_mut() {
+                        mv(c);
+                    }
+                }
+                PNode::Render(r) => mv(&mut r.disc_center),
+                PNode::Merge => {}
+            }
+        }
+    }
 }
+
+/// Where the presets and the fresh defaults put their middle: the centre of
+/// a 1920x1080 frame.
+pub const AUTHORED_CENTRE: [f32; 2] = [960.0, 540.0];
 
 /// Where an emitter's particles are born.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -1036,6 +1058,22 @@ impl PNode {
         }
     }
 
+    /// A node just made: put whatever it is centred on at `c` (the middle
+    /// of the owner's format), so it lands in the picture whatever size
+    /// that is.
+    pub fn seed_centre(&mut self, c: [f32; 2]) {
+        match self {
+            PNode::Emit(e) => e.center = c,
+            PNode::Force(f) => {
+                if let Some(x) = f.center_mut() {
+                    *x = c;
+                }
+            }
+            PNode::Render(r) => r.disc_center = c,
+            PNode::Merge => {}
+        }
+    }
+
     pub fn topo_tag(&self) -> u64 {
         match self {
             PNode::Emit(_) => 0x51,
@@ -1235,8 +1273,15 @@ impl ParticlesParams {
         best
     }
 
-    /// Boil the graph down to the GPU's tables.
+    /// Boil the graph down to the GPU's tables, the node's format its own
+    /// `size`.
     pub fn compile(&self, proxy: f32) -> Compiled {
+        self.compile_in(proxy, self.size)
+    }
+
+    /// The same in a full-resolution `format` (what an inheriting node
+    /// resolved to): only a Frame kill reads it.
+    pub fn compile_in(&self, proxy: f32, format: (u32, u32)) -> Compiled {
         let (masks, emitters) = self.masks();
         let quality = fin(self.quality, 0.01, 64.0);
         let salt = fin(self.seed, -1e6, 1e6).floor() as i64 as u32;
@@ -1345,7 +1390,7 @@ impl ParticlesParams {
             if f.kind == ForceKind::Kill {
                 // Kill's lanes: the region. b+1 = (centre, -, radius),
                 // b+2 = (box size | age), b+3 = (-, invert, -, shape).
-                let (w, h) = (self.size.0.max(1) as f32, self.size.1.max(1) as f32);
+                let (w, h) = (format.0.max(1) as f32, format.1.max(1) as f32);
                 let (centre, size) = match f.kill_shape {
                     KillShape::Frame => ([w * 0.5, h * 0.5], [w, h]),
                     KillShape::Age => (f.center, [fin(f.age, 0.0, 1e6), 0.0]),
@@ -2019,6 +2064,29 @@ mod tests {
             // Every record packs exactly as its old flat self.
             let back: Force = Force::from(f.flat());
             assert_eq!(back, f);
+        }
+    }
+
+    #[test]
+    fn a_preset_shifts_and_a_fresh_node_seeds_its_centre() {
+        let mut g = corona();
+        g.shift([-320.0, -180.0]);
+        for n in g.nodes.values() {
+            match n {
+                PNode::Emit(e) => assert_eq!(e.center, [640.0, 360.0]),
+                PNode::Force(Force::FieldLines(f)) => assert_eq!(f.center, [640.0, 360.0]),
+                PNode::Render(r) => assert_eq!(r.disc_center, [640.0, 360.0]),
+                _ => {}
+            }
+        }
+        for mut n in PNode::catalog() {
+            n.seed_centre([10.0, 20.0]);
+            match &mut n {
+                PNode::Emit(e) => assert_eq!(e.center, [10.0, 20.0]),
+                PNode::Force(f) => assert!(f.center_mut().is_none_or(|c| *c == [10.0, 20.0])),
+                PNode::Render(r) => assert_eq!(r.disc_center, [10.0, 20.0]),
+                PNode::Merge => {}
+            }
         }
     }
 

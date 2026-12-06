@@ -16562,9 +16562,20 @@ impl Gfx {
     /// centre as its pivot — the conform the panel's button does, done for
     /// you. A Transform with no crop upstream is left as it came.
     fn conform_added(&mut self) {
+        // Inside a Particles node a fresh emitter, force or render lands
+        // in the middle of the owner's format, not of a 1920x1080 frame.
+        let centre = self.dive.last().filter(|d| d.kind == DiveKind::Particles).and_then(|d| {
+            match d.from.and_then(|o| d.graph.node(o)).map(|n| &n.kind) {
+                Some(NodeKind::Particles(p)) => Some(nodes::particles::centre_of(p)),
+                _ => None,
+            }
+        });
         for id in std::mem::take(&mut self.node_editor.added) {
             if matches!(self.egraph.node(id).map(|n| &n.kind), Some(NodeKind::Transform(_))) {
                 self.conform_to_soft_crop(id);
+            }
+            if let (Some(c), Some(NodeKind::ParticleNode(n))) = (centre, self.egraph.node_mut(id).map(|n| &mut n.kind)) {
+                n.seed_centre(c);
             }
         }
     }
@@ -22121,7 +22132,7 @@ impl Gfx {
         // (emit -> forces -> render), so something moves straight away.
         if let Some(NodeKind::Particles(p)) = self.egraph.node(node).map(|n| &n.kind) {
             let graph = if p.graph.nodes.is_empty() {
-                engine::nodes::particles::starter()
+                nodes::particles::placed(p, engine::nodes::particles::starter())
             } else {
                 p.graph.clone()
             };

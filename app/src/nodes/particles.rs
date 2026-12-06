@@ -17,7 +17,7 @@ use egui::{Color32, Painter, Pos2, Stroke};
 use engine::color::{primaries_matrix, Colorspace, Primaries};
 use engine::graph::{NodeKind, PNode, ParticlesParams};
 use engine::nodes::particles::{
-    EmitParams, EmitShape, Force, ForceKind, KillShape, ParticleGraph, RenderBlend, RenderMode, RenderParams, MAX_RAMP, PREFIX, PRESETS,
+    EmitParams, EmitShape, Force, ForceKind, KillShape, ParticleGraph, RenderBlend, RenderMode, RenderParams, AUTHORED_CENTRE, MAX_RAMP, PREFIX, PRESETS,
 };
 
 pub const TILES: usize = 2;
@@ -78,6 +78,26 @@ pub fn from_editor(g: &EditorGraph) -> ParticleGraph {
     f
 }
 
+/// The owner's full-resolution format: its own size, or the canvas when
+/// it inherits.
+pub fn format_of(p: &ParticlesParams) -> (u32, u32) {
+    if p.inherit { widgets::inherit_canvas() } else { p.size }
+}
+
+/// The middle of the owner's format: where fresh nodes and presets go.
+pub fn centre_of(p: &ParticlesParams) -> [f32; 2] {
+    let (w, h) = format_of(p);
+    [w as f32 * 0.5, h as f32 * 0.5]
+}
+
+/// A preset (authored on 1920x1080) moved to the middle of the owner's
+/// format.
+pub fn placed(p: &ParticlesParams, mut g: ParticleGraph) -> ParticleGraph {
+    let c = centre_of(p);
+    g.shift([c[0] - AUTHORED_CENTRE[0], c[1] - AUTHORED_CENTRE[1]]);
+    g
+}
+
 /// The owner's panel: format, timing, quality, presets.
 pub fn panel(ui: &mut egui::Ui, rcx: &mut RowCtx, p: &mut ParticlesParams) -> Option<HudSlider> {
     let node = rcx.node;
@@ -97,7 +117,7 @@ pub fn panel(ui: &mut egui::Ui, rcx: &mut RowCtx, p: &mut ParticlesParams) -> Op
         ui.add_sized([widgets::LABEL_W, 16.0], egui::Label::new(egui::RichText::new("preset").small()));
         for pre in &PRESETS {
             if ui.small_button(pre.name).on_hover_text(pre.hint).clicked() {
-                p.graph = (pre.build)();
+                p.graph = placed(p, (pre.build)());
             }
         }
     });
