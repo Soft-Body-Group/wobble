@@ -1805,13 +1805,28 @@ fn fbm_sum(
     }
     if mode == 0.0 {
         let x = sum / norm2.sqrt().max(1e-6);
-        return (0.5 + 0.5 * x * 1.3).clamp(0.0, 1.0);
+        return fbm_knee(0.5 + 0.5 * x * 1.3);
     }
     let t = sum / norm.max(1e-6);
     if mode == 1.0 {
-        return (t * 2.0).clamp(0.0, 1.0);
+        return fbm_knee(t * 2.0);
     }
-    ((t - 0.25) * 1.42).clamp(0.0, 1.0)
+    fbm_knee((t - 0.25) * 1.42)
+}
+
+/// `fbm_knee` in the shader: identity across 0.15..0.85, a rational roll-off
+/// toward 0 and 1 beyond — C1, strictly increasing, never flat. A clamp
+/// here left plateaus with no gradient, and a curl warp driven by one
+/// stopped dead inside a sharp-edged patch.
+pub fn fbm_knee(x: f32) -> f32 {
+    let k = 0.15f32;
+    if x > 1.0 - k {
+        return 1.0 - k * k / (x - 1.0 + 2.0 * k);
+    }
+    if x < k {
+        return k * k / (2.0 * k - x);
+    }
+    x
 }
 
 fn cell_point(c: [f32; 2], jit: f32, seed: u32, t: f32) -> [f32; 2] {
@@ -2279,5 +2294,55 @@ mod warp_socket_tests {
         // A current graph round-trips untouched.
         let again: FieldGraph = serde_json::from_str(&serde_json::to_string(&back).unwrap()).unwrap();
         assert_eq!(again, back);
+    }
+}
+
+#[cfg(test)]
+mod knee_tests {
+    use super::*;
+
+    #[test]
+    fn the_knee_is_c1_increasing_and_inside_the_range() {
+        let d = |x: f32| (fbm_knee(x + 1e-3) - fbm_knee(x - 1e-3)) / 2e-3;
+        for j in [0.15f32, 0.85] {
+            assert!((fbm_knee(j - 1e-5) - fbm_knee(j + 1e-5)).abs() < 1e-4);
+            assert!((d(j - 2e-3) - d(j + 2e-3)).abs() < 0.05, "slope jumps at {j}");
+        }
+        let mut last = f32::MIN;
+        for i in -400..=800 {
+            let y = fbm_knee(i as f32 / 200.0);
+            assert!(y > 0.0 && y < 1.0, "{y} at {i}");
+            assert!(y > last, "not increasing at {i}");
+            last = y;
+        }
+        assert_eq!(fbm_knee(0.5), 0.5);
+    }
+
+    /// The egg: a high-gain fBm used to clip flat at 1.0, and a curl warp
+    /// driven by it stopped dead there. Every sample now has a gradient.
+    #[test]
+    fn a_high_gain_fbm_has_no_flat_plateau() {
+        let mut g = FieldGraph::default();
+        let mut f = FieldNode::default();
+        if let FieldNode::Fbm { octaves, gain, .. } = &mut f {
+            *octaves = 7;
+            *gain = 0.8;
+        }
+        g.nodes.insert(1, f);
+        g.out = Some(1);
+        let e = 1.0 / 512.0;
+        let mut flat = 0;
+        for j in 0..40 {
+            for i in 0..80 {
+                let p = [i as f32 / 80.0, j as f32 / 80.0];
+                let v = |q: [f32; 2]| eval_cpu(&g, q, 0.0, 0.0, 1.0);
+                let gx = v([p[0] + e, p[1]]) - v([p[0] - e, p[1]]);
+                let gy = v([p[0], p[1] + e]) - v([p[0], p[1] - e]);
+                if gx == 0.0 && gy == 0.0 {
+                    flat += 1;
+                }
+            }
+        }
+        assert_eq!(flat, 0, "{flat} samples with no gradient");
     }
 }

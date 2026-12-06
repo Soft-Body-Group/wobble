@@ -1464,19 +1464,29 @@ fn fbm_finish(sum: f32, norm: f32, norm2: f32, mode: f32) -> f32 {
     // inside the range: fbm ~0.09..0.88, turbulence ~0..0.5, ridged
     // ~0.26..0.98. A generator that cannot output 1.0 is a bad matte: mask a
     // grade with it and the gain never reaches full strength. These spans
-    // are MEASURED at the default octave count (see the fbm_range test) and
-    // are approximate for other settings, so the result is clamped.
+    // are MEASURED at the default octave count and are approximate for
+    // other settings, so the ends go through a soft knee (`fbm_knee`)
+    // rather than a clamp: a clamp leaves flat plateaus whose gradient is
+    // ZERO, and a curl warp driven by one stops dead with a sharp edge.
     if (mode == 0.0) {
         // Independent octaves add in QUADRATURE. Normalising by the sum of
         // amplitudes (the obvious choice) squeezes the field toward mid grey.
         let x = sum / max(sqrt(norm2), 1e-6);
-        return clamp(0.5 + 0.5 * x * 1.3, 0.0, 1.0);
+        return fbm_knee(0.5 + 0.5 * x * 1.3);
     }
     let t = sum / max(norm, 1e-6);
     if (mode == 1.0) {
-        return clamp(t * 2.0, 0.0, 1.0);          // turbulence sits low
+        return fbm_knee(t * 2.0);          // turbulence sits low
     }
-    return clamp((t - 0.25) * 1.42, 0.0, 1.0);    // ridged sits high
+    return fbm_knee((t - 0.25) * 1.42);    // ridged sits high
+}
+// Identity across 0.15..0.85, then a rational roll-off toward 0 and 1: C1,
+// strictly increasing, never reaching either end, so never flat.
+fn fbm_knee(x: f32) -> f32 {
+    let k = 0.15;
+    if (x > 1.0 - k) { return 1.0 - k * k / (x - 1.0 + 2.0 * k); }
+    if (x < k) { return k * k / (2.0 * k - x); }
+    return x;
 }
 fn fbm_field(p0: vec3f, slot: u32, seed_shift: u32) -> f32 {
     let h = P.v[slot];
