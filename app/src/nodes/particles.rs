@@ -312,7 +312,28 @@ fn emit_panel(ui: &mut egui::Ui, rcx: &mut RowCtx, node: u64, e: &mut EmitParams
     if matches!(e.shape, EmitShape::Line | EmitShape::Box) {
         row!("angle °", e.angle, -180.0, 180.0);
     }
-    row!("rate", e.rate, 0.0, 50_000.0);
+    ui.horizontal(|ui| {
+        ui.add_sized([widgets::LABEL_W, 16.0], egui::Label::new(egui::RichText::new("emit").small()));
+        let mut burst = e.burst > 0.0;
+        if ui.selectable_label(!burst, egui::RichText::new("continuous").small()).clicked() {
+            burst = false;
+        }
+        if ui.selectable_label(burst, egui::RichText::new("burst").small()).clicked() {
+            burst = true;
+        }
+        if burst != (e.burst > 0.0) {
+            e.burst = if burst { 500.0 } else { 0.0 };
+        }
+    });
+    if e.burst > 0.0 {
+        row!("count", e.burst, 1.0, 50_000.0);
+        row!("at frame", e.burst_at, -500.0, 2000.0);
+        row!("every", e.burst_every, 0.0, 500.0);
+        ui.weak("count particles all born on one frame, that many frames after the");
+        ui.weak("node's start, then again every so many frames (0 = once)");
+    } else {
+        row!("rate", e.rate, 0.0, 50_000.0);
+    }
     row!("life", e.life, 1.0, 1000.0);
     row!("life ±", e.life_var, 0.0, 1.0);
     row!("speed", e.speed, -50.0, 50.0);

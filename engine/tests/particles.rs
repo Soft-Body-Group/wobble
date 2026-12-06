@@ -408,6 +408,42 @@ fn a_frame_kill_takes_what_leaves_the_canvas() {
     assert!(killed < free * 0.5, "what left stayed gone: {killed} vs {free}");
 }
 
+/// A burst: nothing before its frame, all of it on its frame, and a
+/// once-burst never refills after its particles die; a repeating one does.
+#[test]
+fn a_burst_is_born_whole_on_its_frame() {
+    let Some(ctx) = ctx() else { return };
+    let light = |every: f32, t: f32| {
+        let nodes = vec![
+            PNode::Emit(EmitParams {
+                shape: EmitShape::Disc,
+                center: [W as f32 * 0.5, H as f32 * 0.5],
+                size: [40.0, 40.0],
+                rate: 5000.0,
+                burst: 300.0,
+                burst_at: 10.0,
+                burst_every: every,
+                life: 20.0,
+                life_var: 0.0,
+                speed: 0.5,
+                ..Default::default()
+            }),
+            // One colour for life, so the light only counts particles.
+            PNode::Render(RenderParams { fade_in: 0.0, fade_out: 0.0, color_end: [1.0, 0.8, 0.5], ..Default::default() }),
+        ];
+        let mut comp = Compositor::new(ctx.device.clone(), ctx.queue.clone(), 1);
+        total(&frame(&ctx, &mut comp, &at(alone(chained(nodes), W, H), t), W, H))
+    };
+    assert_eq!(light(0.0, 9.0), 0.0, "nothing before the burst");
+    let on = light(0.0, 10.0);
+    assert!(on > 1.0, "the burst drew on its frame: {on}");
+    assert!((light(0.0, 15.0) - on).abs() < on * 0.05, "rate is ignored: no more are born");
+    assert_eq!(light(0.0, 40.0), 0.0, "a once-burst never refills");
+    assert_eq!(light(0.0, 80.0), 0.0);
+    // Every 15 frames: bursts at 10, 25, 40…, so frame 40 is lit.
+    assert!(light(15.0, 40.0) > 1.0);
+}
+
 /// Every preset at frame 90 of a 1920x1080 canvas, for a look.
 #[test]
 #[ignore]

@@ -156,6 +156,13 @@ pub struct EmitParams {
     pub spot_size: f32,
     pub clump: f32,
     pub seed: f32,
+    /// Particles per burst (times `quality`); 0 = continuous, at `rate`.
+    /// A burst is born whole on one frame: `burst_at` frames after the
+    /// owner's `start`, then every `burst_every` frames (0 = once). Each
+    /// burst is its own generation, so no two look alike.
+    pub burst: f32,
+    pub burst_at: f32,
+    pub burst_every: f32,
 }
 
 impl Default for EmitParams {
@@ -177,6 +184,9 @@ impl Default for EmitParams {
             spot_size: 0.05,
             clump: 1.0,
             seed: 0.0,
+            burst: 0.0,
+            burst_at: 0.0,
+            burst_every: 0.0,
         }
     }
 }
@@ -733,12 +743,26 @@ impl ParticlesParams {
         let mut slots = 0u32;
         for (i, id) in emitters.iter().enumerate() {
             let Some(PNode::Emit(e)) = self.graph.nodes.get(id) else { continue };
-            let rate = fin(e.rate, 0.0, 1e7) * quality;
             let life = fin(e.life, 0.0, 1e5);
             let var = fin(e.life_var, 0.0, 1.0);
-            let want = (rate * life * (1.0 + var)).ceil();
-            let cap = (want.min((MAX_SLOTS - slots) as f32)).max(0.0) as u32;
+            let burst = (fin(e.burst, 0.0, 1e7) * quality).ceil();
+            let every = fin(e.burst_every, 0.0, 1e6).round();
+            // Burst: one block of `burst` slots per burst still alive, a
+            // burst taking block (index mod blocks), so overlapping bursts
+            // never steal each other's particles.
+            let (rate, cap, bn) = if burst > 0.0 {
+                let blocks = if every > 0.0 { (life * (1.0 + var) / every).ceil().clamp(1.0, 4096.0) } else { 1.0 };
+                let room = (MAX_SLOTS - slots) as f32;
+                let bn = burst.min(room);
+                let blocks = blocks.min((room / bn.max(1.0)).floor()).max(if bn > 0.0 { 1.0 } else { 0.0 });
+                (0.0, (bn * blocks) as u32, bn as u32)
+            } else {
+                let rate = fin(e.rate, 0.0, 1e7) * quality;
+                let want = (rate * life * (1.0 + var)).ceil();
+                (rate, (want.min((MAX_SLOTS - slots) as f32)).max(0.0) as u32, 0)
+            };
             let period = if rate > 0.0 { (cap as f32 / rate).max(1e-3) } else { 1.0 };
+            let first = fin(self.start, -1e6, 1e6).floor() + fin(e.burst_at, -1e5, 1e5).round();
             let b = EMIT_BASE + i * EMIT_VEC4S;
             put(&mut sim, b, [f32::from_bits(slots), f32::from_bits(cap), rate, period]);
             put(&mut sim, b + 1, [
@@ -764,7 +788,7 @@ impl ParticlesParams {
                 .wrapping_mul(7919)
                 .wrapping_add(salt.wrapping_mul(104729))
                 .wrapping_add(i as u32 * 31);
-            put(&mut sim, b + 5, [f32::from_bits(seed), 0.0, 0.0, 0.0]);
+            put(&mut sim, b + 5, [f32::from_bits(seed), f32::from_bits(bn), first, every]);
             slots += cap;
         }
 
@@ -1368,6 +1392,25 @@ mod tests {
         assert_eq!((b1[0], b1[1], c[0], c[1], d[3]), (320.0, 180.0, 640.0, 360.0, 2.0), "the node's own format");
         let (_, _, c, d) = pack(ForceParams { kill_shape: KillShape::Age, age: 12.0, ..kill });
         assert_eq!((c[0], d[3]), (12.0, 3.0));
+    }
+
+    /// A burst holds a block of slots per burst still alive, and ignores
+    /// the rate.
+    #[test]
+    fn a_burst_holds_a_block_per_live_burst() {
+        let slots = |e: EmitParams| with(chain1(e)).compile(1.0).slots;
+        let base = EmitParams { burst: 100.0, life: 30.0, life_var: 0.0, rate: 1e6, ..Default::default() };
+        assert_eq!(slots(base.clone()), 100, "once: one block");
+        assert_eq!(slots(EmitParams { burst_every: 10.0, ..base.clone() }), 300, "three bursts overlap");
+        assert_eq!(slots(EmitParams { burst_every: 100.0, ..base }), 100);
+    }
+
+    fn chain1(e: EmitParams) -> ParticleGraph {
+        let mut b = Builder::new();
+        let id = b.add(PNode::Emit(e), [0.0, 0.0]);
+        let r = b.add(PNode::Render(RenderParams::default()), [0.0, 100.0]);
+        b.wire(id, r, 0);
+        b.g
     }
 
     #[test]

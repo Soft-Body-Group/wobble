@@ -128,14 +128,39 @@ fn step(@builtin(global_invocation_id) gid: vec3u) {
 
     // --- birth: slot `local` is reborn every `period` frames, offset by
     // local / rate, so the schedule is a function of the frame alone.
-    let o = f32(local) / ea.z;
-    let g1 = floor((f - o) / ea.w);
-    let g0 = floor((f - 1.0 - o) / ea.w);
-    let newborn = g1 != g0;
+    // Or, bursting: every slot of a block born together on a burst frame,
+    // the burst's index its generation.
+    let bq = sim[eb + 5u];
+    let bn = bitcast<u32>(bq.y);
+    var newborn = false;
+    var frac = 0.0;
+    var gen = 0u;
+    if (bn > 0u) {
+        let k = i32(round(f - bq.z));
+        let ev = i32(bq.w);
+        var bi = -1;
+        if (k >= 0) {
+            if (ev <= 0) {
+                if (k == 0) { bi = 0; }
+            } else if (k % ev == 0) {
+                bi = k / ev;
+            }
+        }
+        let blocks = max(bitcast<u32>(ea.y) / bn, 1u);
+        if (bi >= 0 && u32(bi) % blocks == local / bn) {
+            newborn = true;
+            gen = u32(bi + 1048576);
+        }
+    } else {
+        let o = f32(local) / ea.z;
+        let g1 = floor((f - o) / ea.w);
+        let g0 = floor((f - 1.0 - o) / ea.w);
+        newborn = g1 != g0;
+        frac = clamp((f - o) - g1 * ea.w, 0.0, 1.0);
+        gen = u32(i32(g1) + 1048576);
+    }
     if (newborn) {
-        let frac = clamp((f - o) - g1 * ea.w, 0.0, 1.0);
-        let eseed = bitcast<u32>(sim[eb + 5u].x);
-        let gen = u32(i32(g1) + 1048576);
+        let eseed = bitcast<u32>(bq.x);
         let h = (local * 2654435761u) ^ pcg(gen * 0x9e3779b9u + eseed);
         let b = sim[eb + 1u];
         let c = sim[eb + 2u];
