@@ -37,6 +37,20 @@ pub(crate) fn panel(
             }
         });
     }
+    ui.horizontal(|ui| {
+        ui.add_sized([52.0, 16.0], egui::Label::new(egui::RichText::new("sample at").small()));
+        for c in engine::graph::NoiseCoords::ALL {
+            ui.selectable_value(&mut n.coords, c, egui::RichText::new(c.name()).small()).on_hover_text(match c {
+                engine::graph::NoiseCoords::Pixel => "each pixel's own place",
+                engine::graph::NoiseCoords::Uv => {
+                    "a UV map (STMap, v up) on input 2: the noise sticks to what the map is of"
+                }
+                engine::graph::NoiseCoords::Position => {
+                    "a position pass on input 2, times scale: 3D noise, solid through the objects"
+                }
+            });
+        }
+    });
     if let Some(hd) = widgets::slider(
         ui,
         rcx,

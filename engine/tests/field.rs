@@ -948,3 +948,46 @@ fn transforms_and_coordinate_sockets_match_the_cpu() {
         }
     }
 }
+
+/// A Noise sampling at a pass: a UV map's (u, v up) point, or a position
+/// pass's point in 3D — the GPU's answer is the CPU evaluator's at that
+/// point. The pass is another Noise (Coord x in every lane), so each pixel
+/// gives a different point.
+#[test]
+fn a_noise_samples_where_a_pass_says() {
+    use engine::graph::NoiseCoords;
+    let Some(ctx) = ctx() else { return };
+    let mut comp = Compositor::new(ctx.device.clone(), ctx.queue.clone(), 4);
+    comp.ensure_output(W, H);
+    let mut gen = FieldGraph::default();
+    gen.nodes.insert(1, fbm(0.05));
+    gen.out = Some(1);
+    for coords in [NoiseCoords::Uv, NoiseCoords::Position] {
+        let mut g = comp_of(gen.clone());
+        if let Some(NodeKind::Noise(n)) = g.nodes.get_mut(&1) {
+            n.coords = coords;
+            n.scale = 1.5;
+        }
+        let mut pass = FieldGraph::default();
+        pass.nodes.insert(1, FieldNode::Coord { kind: CoordKind::X, scale: 1.0 });
+        pass.out = Some(1);
+        g.nodes.insert(2, NodeKind::Noise(NoiseParams { size: (W, H), graph: pass, scale: 1.0, ..Default::default() }));
+        g.edges.insert((1, 1), 2);
+        assert_eq!(g.nodes[&1].input_count(), 2);
+        let img = render(&ctx, &mut comp, &g);
+        for (x, y) in [(3usize, 5usize), (40, 17), (128, 64), (200, 100), (250, 120)] {
+            let c = (x as f32 + 0.5) / W as f32;
+            let cpu = match coords {
+                NoiseCoords::Uv => {
+                    let q = [c * 1.5, (1.0 - c) * H as f32 / W as f32 * 1.5];
+                    engine::field::eval_cpu(&gen, q, 0.0, 0.0, 1.0)
+                }
+                _ => engine::field::sphere::eval_volume(&gen, [c * 1.5; 3], 0.0, 0.0, 1.0),
+            };
+            let gpu = img[y * W as usize + x];
+            assert!((cpu - gpu).abs() < 6e-3, "{coords:?} ({x},{y}): cpu {cpu} gpu {gpu}");
+        }
+        // Each column is one point: the rows agree.
+        assert!((img[5 * W as usize + 40] - img[100 * W as usize + 40]).abs() < 1e-3);
+    }
+}

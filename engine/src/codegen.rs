@@ -2583,8 +2583,26 @@ fn emit(
             let phase = format!("P.v[{slot}].z");
             let scale = format!("P.v[{slot}].x");
             let sphere = (n.projection == NoiseProjection::Latlong).then_some(scale.as_str());
+            // A pass on input 1 can say where each pixel samples the field.
+            let coords = match n.coords {
+                crate::graph::NoiseCoords::Pixel => None,
+                c => cx
+                    .graph
+                    .input_of(node, 1)
+                    .filter(|m| cx.graph.nodes.contains_key(m))
+                    .map(|m| (c, m)),
+            };
+            let volume = matches!(coords, Some((crate::graph::NoiseCoords::Position, _)));
+            let space = if volume {
+                crate::field::Space::Volume
+            } else {
+                match sphere {
+                    Some(s) => crate::field::Space::Sphere(s),
+                    None => crate::field::Space::Flat,
+                }
+            };
             let entry =
-                crate::field::compile_in(node, &n.graph, slot + n.header_slots(), &phase, sphere, &mut fns);
+                crate::field::compile_space(node, &n.graph, slot + n.header_slots(), &phase, space, &mut fns);
             // The mask the field reads, sampled HERE, at the pixel — the
             // compiled functions take it as an argument rather than
             // sampling it themselves, so a Warp inside the graph moves the
@@ -2616,7 +2634,26 @@ fn emit(
             match entry {
                 Some(f) => {
                     let q = fresh(tmp);
-                    if sphere.is_some() {
+                    let pass = coords.map(|(_, m)| emit(cx, m, tkey, pos, body, tmp, on_path));
+                    if let (Some(c), true) = (&pass, volume) {
+                        // A position pass: its point, scaled like a pixel's.
+                        writeln!(body, "    let {q} = {c}.xyz * max(P.v[{slot}].x, 1e-4);").unwrap();
+                    } else if let (Some(c), Some(_)) = (&pass, sphere) {
+                        // A UV map onto the latlong: the pixel it picks.
+                        writeln!(
+                            body,
+                            "    let {q} = nzs_point(vec2f({c}.x, 1.0 - {c}.y) * P.v[{slot} + 1].xy, P.v[{slot} + 1].xyz);"
+                        )
+                        .unwrap();
+                    } else if let Some(c) = &pass {
+                        // A UV map (v up): an identity map is the pixel's
+                        // own point, so y runs to the aspect ratio.
+                        writeln!(
+                            body,
+                            "    let {q} = vec2f({c}.x, (1.0 - {c}.y) * P.v[0].y / max(P.v[0].x, 1.0)) * max(P.v[{slot}].x, 1e-4);"
+                        )
+                        .unwrap();
+                    } else if sphere.is_some() {
                         // The point on the sphere this latlong pixel shows.
                         writeln!(body, "    let {q} = nzs_point({pos}, P.v[{slot} + 1].xyz);").unwrap();
                     } else {

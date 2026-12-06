@@ -1097,6 +1097,39 @@ pub struct NoiseParams {
     /// unwrapped as a latlong. A field default: older setups are flat.
     #[cfg_attr(feature = "serde", serde(default))]
     pub projection: NoiseProjection,
+    /// Where each pixel's field point comes from: its own place, or a pass
+    /// wired into input 1 (a UV map, a position pass). A field default.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub coords: NoiseCoords,
+}
+
+/// What a Noise samples its field at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum NoiseCoords {
+    /// The pixel's own place (`projection` says flat or latlong).
+    #[default]
+    Pixel,
+    /// Input 1's red and green as a UV map (an STMap: u right, v UP, 0..1
+    /// across the picture), so the noise sticks to whatever the map is of.
+    /// An identity map draws what `Pixel` does. On a latlong the UV picks
+    /// the latlong pixel.
+    Uv,
+    /// Input 1's rgb as a POSITION pass, times `scale`: every generator is
+    /// 3D (the evolution a fourth axis), so the noise is solid through the
+    /// objects in the pass. Coord / Shape / Roto read the point's x and y.
+    Position,
+}
+
+impl NoiseCoords {
+    pub const ALL: [NoiseCoords; 3] = [NoiseCoords::Pixel, NoiseCoords::Uv, NoiseCoords::Position];
+    pub fn name(self) -> &'static str {
+        match self {
+            NoiseCoords::Pixel => "pixel",
+            NoiseCoords::Uv => "uv",
+            NoiseCoords::Position => "position",
+        }
+    }
 }
 
 /// How a Noise's field meets its picture.
@@ -1145,6 +1178,7 @@ impl Default for NoiseParams {
             single: false,
             eight_bit: false,
             projection: NoiseProjection::Flat,
+            coords: NoiseCoords::Pixel,
         }
     }
 }
@@ -6712,7 +6746,7 @@ impl NodeKind {
             // A generator with ONE input, and it is a matte: the field graph
             // reads it as a number per pixel, which is how a noise gets to
             // be finer inside a shape.
-            NodeKind::Noise(_) => 1,
+            NodeKind::Noise(n) => 1 + (n.coords != NoiseCoords::Pixel) as usize,
             // A field node's sockets are its own drivable parameters.
             NodeKind::Field(f) => f.inputs().len(),
             // The one input is the field port: a Noise the geometry reads.
@@ -7281,6 +7315,10 @@ impl NodeKind {
         // Mask ports that are NOT "mix the effect back": the node's whole
         // job is the matte, so the generic words would be wrong.
         match self {
+            NodeKind::Noise(_) if input == 1 => {
+                return s("where each pixel samples the field: a UV map (red, green) or a \
+                          position pass (rgb), as the node's coordinates mode says")
+            }
             NodeKind::Noise(_) => {
                 return s("a matte the field graph reads as a number per pixel (its \
                           Field In) — e.g. a finer noise inside a shape")
@@ -7631,6 +7669,9 @@ impl NodeKind {
     pub fn input_name(&self, input: usize) -> &'static str {
         // Mask ports whose matte is the node's own operand, not a limit.
         match self {
+            NodeKind::Noise(n) if input == 1 => {
+                return if n.coords == NoiseCoords::Position { "position pass" } else { "uv map" }
+            }
             NodeKind::Noise(_) => return "matte (read by the field)",
             NodeKind::Spline(_) if input == 1 => return "camera",
             NodeKind::Spline(_) => return "matte (combined with)",
@@ -8474,7 +8515,7 @@ impl NodeKind {
             // is a uniform, so turning a knob deep in a field graph is still
             // a param edit. Two dimensions emit a second call: topology too.
             NodeKind::Noise(n) => {
-                0xC00 ^ crate::field::topo_tag(&n.graph) ^ ((n.two_d as u64) << 40) ^ ((n.single as u64) << 41) ^ ((n.eight_bit as u64) << 42) ^ ((n.projection as u64) << 43)
+                0xC00 ^ crate::field::topo_tag(&n.graph) ^ ((n.two_d as u64) << 40) ^ ((n.single as u64) << 41) ^ ((n.eight_bit as u64) << 42) ^ ((n.projection as u64) << 43) ^ ((n.coords as u64) << 45)
             }
             // A field node never reaches a comp graph's topology.
             NodeKind::Field(_) => 32,
