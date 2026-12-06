@@ -4756,21 +4756,36 @@ fn wire_path(
     if let Some(r) = ORTHO_LANES.with(|l| l.borrow().get(&lane_key(from, to)).cloned()) {
         return WirePath::Ortho(r);
     }
-    let (start, end) = ortho_ends(ts, td, side);
+    let (start, end) = ortho_ends(from, to, ts, td, side);
     WirePath::Ortho(crate::ortho::route(from, start, to, end, &crate::ortho::Style::at(zoom)))
 }
 
-/// How a right-angle wire meets its ends: a dot's end is free (the dot is
-/// the corner), a side socket is entered sideways, the rest go down.
+/// How a right-angle wire meets its ends: a dot's end runs along the dot's
+/// axis (`ts` / `td`, from the editor's right-angle `tan`), so the noodle
+/// passes straight through it; a side socket is entered sideways, the rest
+/// go down. A dot end is free (the dot the corner) when the leg is already
+/// one straight run, or when its axis is zero.
 fn ortho_ends(
+    a: Pos2,
+    b: Pos2,
     ts: Option<Vec2>,
     td: Option<Vec2>,
     side: Option<f32>,
 ) -> (crate::ortho::End, crate::ortho::End) {
     use crate::ortho::End;
-    let start = if ts.is_some() { End::Free } else { End::Down };
+    let straight = (a.x - b.x).abs() < 1.5 || (a.y - b.y).abs() < 1.5;
+    let dot = |v: Vec2| {
+        if straight || v == Vec2::ZERO {
+            End::Free
+        } else if v.y > 0.0 {
+            End::Down
+        } else {
+            End::Side(v.x.signum())
+        }
+    };
+    let start = ts.map_or(End::Down, dot);
     let end = match (td, side) {
-        (Some(_), _) => End::Free,
+        (Some(v), _) => dot(v),
         (None, Some(s)) => End::Side(s),
         (None, None) => End::Down,
     };
@@ -5540,7 +5555,48 @@ impl NodeEditor {
                 (*id, dir * dot.tension)
             })
             .collect();
-        let tan = |id: u64| dot_flow.get(&id).copied();
+        // Right angles: each dot's AXIS instead, so a noodle runs through
+        // a dot on one line rather than turning short of it and entering
+        // from the side. A leg that is already straight sets the axis (the
+        // way in first), so a dot placed square to its neighbours is still
+        // a clean corner; otherwise the flow's dominant direction does.
+        // Zero (travelling up, or nothing to go by) leaves the ends free.
+        let ortho_dots = self.ortho_wires;
+        let dot_axis: std::collections::HashMap<u64, Vec2> = if !ortho_dots {
+            Default::default()
+        } else {
+            let eps = 1.5 / self.zoom.max(1e-6);
+            let straight = |v: Vec2| v.length() > eps && (v.x.abs() < eps || v.y.abs() < eps);
+            let axis = |v: Vec2| {
+                if v.y.abs() > v.x.abs() {
+                    if v.y > 0.0 { Vec2::new(0.0, 1.0) } else { Vec2::ZERO }
+                } else if v.x != 0.0 {
+                    Vec2::new(v.x.signum(), 0.0)
+                } else {
+                    Vec2::ZERO
+                }
+            };
+            graph
+                .nodes
+                .iter()
+                .filter(|(_, n)| matches!(n.kind, NodeKind::Dot { .. }))
+                .map(|(id, _)| {
+                    let at = dp(*id);
+                    let vin = graph.input_of(*id, 0).map(|s| at - dp(s));
+                    let outs: Vec<Vec2> =
+                        graph.edges.iter().filter(|e| e.2 == *id).map(|e| dp(e.0) - at).collect();
+                    let v = match (vin, outs.as_slice()) {
+                        (Some(v), _) if straight(v) => v,
+                        (_, [o]) if straight(*o) => *o,
+                        _ => dot_flow.get(id).copied().unwrap_or(Vec2::ZERO),
+                    };
+                    (*id, axis(v))
+                })
+                .collect()
+        };
+        let tan = |id: u64| {
+            if ortho_dots { dot_axis.get(&id) } else { dot_flow.get(&id) }.copied()
+        };
 
         // Mask stalks bias horizontal, leaning toward the nearest mask
         // output weighted by distance (close source = point right at it).
@@ -5976,7 +6032,7 @@ impl NodeEditor {
                     *input,
                     rest_of(graph, &mask_dirs, *dst, *input, dp(*dst), ds(*dst)),
                 ));
-                let (ea, eb) = ortho_ends(tan(*src), tan(*dst), side_of(graph, *dst, *input));
+                let (ea, eb) = ortho_ends(from, to, tan(*src), tan(*dst), side_of(graph, *dst, *input));
                 keys.push(lane_key(from, to));
                 wires.push(crate::ortho::LaneWire {
                     group: (*src << 8) ^ ok as u64,
