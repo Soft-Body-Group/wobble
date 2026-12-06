@@ -1177,8 +1177,13 @@ fn end_row(
     crate::chanexpr::editor_ui(ui, cx.node, chans, rect);
 }
 
-/// A pyramid's size: one row, or one per axis with `xy` on. Turning it on
-/// starts the second axis where the first is, so nothing jumps.
+/// A paired size (a blur's across and down): ONE row of
+/// [`crate::pairslider`] — one track, the handle split x over y, plain drag
+/// moves both, held G one half, held S the spread. `xy` is what the engine
+/// reads to use `y` at all, so it follows the values: a gesture that pulls
+/// the halves apart turns it on (y starting from what was shown), one that
+/// brings them back together turns it off again — unless a curve is on
+/// either axis, where turning it off would change other frames.
 pub fn size_rows(
     ui: &mut egui::Ui,
     cx: &mut RowCtx,
@@ -1188,18 +1193,72 @@ pub fn size_rows(
     (lo, hi): (f32, f32),
     chans: [Channel; 2],
 ) -> Option<HudSlider> {
-    let mut out;
-    if *xy {
-        out = slider(ui, cx, "size x", x, 0.0, hi, &chans[..1]);
-        if let Some(h) = slider(ui, cx, "size y", y, 0.0, hi, &chans[1..]) {
-            out = Some(h);
+    let label = "size";
+    let mut out = None;
+    let bg = begin_row(ui);
+    let row = ui.horizontal(|ui| {
+        row_label(ui, cx, label, &chans);
+        let (lo, hi) = slider_range(ui, cx.node, label, lo, hi);
+        let spec = crate::pairslider::PairSpec { lo: lo.min(0.0), hi, floor: 0.0, decimals: decimals() };
+        let gap = ui.spacing().item_spacing.x;
+        let trailing = DOT_W + gap;
+        let id = (cx.node, label);
+        // A cable on either axis: both shown live, read-only.
+        let dx = cx.driven_of(&chans[..1]);
+        let dy = cx.driven_of(&chans[1..]);
+        if dx.is_some() || dy.is_some() {
+            let sx = dx.unwrap_or_else(|| shown_value(cx, &chans[..1], *x));
+            let sy = if *xy { dy.unwrap_or_else(|| shown_value(cx, &chans[1..], *y)) } else { sx };
+            let mut v = [sx, sy];
+            let r = crate::pairslider::show(ui, id, &mut v, spec, trailing, None, false, false);
+            r.track.on_hover_text("driven by patch cable (live value)");
+            key_dot(ui, cx, &chans);
+            return;
         }
-    } else {
-        out = slider(ui, cx, "size", x, lo, hi, &chans[..1]);
-    }
-    if ui.checkbox(xy, "separate x / y size").changed() && *xy {
-        *y = *x;
-    }
+        let locked = anim::any_locked(cx.anim, &chans);
+        let frozen = locked
+            && chans.iter().any(|c| cx.anim.get(c).is_some_and(|k| !k.keys.is_empty()));
+        let sx = shown_value(cx, &chans[..1], *x);
+        let sy = if *xy { shown_value(cx, &chans[1..], *y) } else { sx };
+        let mut v = [sx, sy];
+        let sens = sens_factor(ui);
+        let suppress = cx.hud_live;
+        let r = crate::pairslider::show(ui, id, &mut v, spec, trailing, sens, !frozen, suppress);
+        for (i, f) in r.fields.iter().enumerate() {
+            lock_marker(ui, f.rect, anim::is_locked(cx.anim, chans[i]));
+            lock_menu(cx, f, &chans[i..=i]);
+            // `../node/param` opens the expression editor, `10/2` is 5.
+            if let Some(k) = crate::chanexpr::field_typing(ui, f, cx.node, &chans[i..=i]) {
+                v[i] = k;
+            }
+        }
+        lock_menu(cx, &r.track, &chans);
+        if r.ctrl_drag {
+            out = Some(hud_from(cx, label, &chans, lo, hi));
+        }
+        if !suppress && v != [sx, sy] {
+            if v[0] != sx {
+                *x = v[0];
+            }
+            let curved = chans.iter().any(|c| cx.anim.get(c).is_some_and(|k| !k.keys.is_empty()));
+            if *xy || v[0] != v[1] {
+                *y = v[1];
+                *xy = true;
+            }
+            if *xy && v[0] == v[1] && !curved {
+                *xy = false;
+            }
+        }
+        key_dot(ui, cx, &chans);
+        let over = ui
+            .input(|i| i.pointer.hover_pos())
+            .is_some_and(|p| r.track.rect.union(r.fields[0].rect).union(r.fields[1].rect).contains(p));
+        if over || r.dragging {
+            claim_sens(ui.ctx());
+        }
+        range_edit(ui, cx.node, label, (r.track.rect, r.track.hovered()), (lo, hi));
+    });
+    end_row(ui, bg, row.response.rect, cx, label, &chans);
     out
 }
 

@@ -629,6 +629,20 @@
   can reach a value the other cannot. Slider mode lays out TWO COLUMNS of
   two: four stacked rgb rows are taller than a tile, and the overflow lands
   inside the tile's scroll area where it cannot even be clicked.
+- **A paired x/y size is ONE `pairslider` row.** `widgets::size_rows`
+  (Blur, Glow, Diffuse) draws `app/src/pairslider.rs`: one track, the
+  handle split across the middle (top half x, bottom half y), x over y
+  number fields. Plain drag moves both and KEEPS their offset; held `G`
+  moves only the half grabbed (latched at the press, so drifting over the
+  centre line mid-drag does not switch); held `S` spreads the pair about
+  its midpoint. The same keys as the rgb slider, the same live reading, and
+  the fields answer them when dragged (typing sets one value alone). The
+  node's `xy` flag FOLLOWS the values — pulled apart turns it on, brought
+  back equal turns it off unless either axis has a curve (turning it off
+  then would change other frames) — so there is no "separate x / y"
+  checkbox any more. Values stop at 0; moving both, the pair stops when its
+  lower half does. Egui-only, like `rgbslider`; it claims the same
+  `rgbslider-grab` key while dragging so G/S never reach a pane's hotkeys.
 - **Every "pick a colour" swatch uses `colorpicker`, never egui's stock
   `color_edit_button_*`.** `app/src/colorpicker.rs` is a swatch that opens a
   popup with wheel / rgb / hsl / lch modes over ONE stored value (linear,

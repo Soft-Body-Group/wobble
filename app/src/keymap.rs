@@ -2080,6 +2080,8 @@ const FIXED: &[Fixed] = &[
     Fixed { how: "ctrl+shift on a rail", label: "slider: pin the range editor open", key: None, mods: CTRL_SHIFT },
     Fixed { how: "hold G", label: "rgb slider: invert the gang", key: Some(Key::G), mods: Modifiers::NONE },
     Fixed { how: "hold S", label: "rgb slider: slide saturation", key: Some(Key::S), mods: Modifiers::NONE },
+    Fixed { how: "hold G", label: "x/y slider: move only the half you grab", key: Some(Key::G), mods: Modifiers::NONE },
+    Fixed { how: "hold S", label: "x/y slider: spread the pair apart / together", key: Some(Key::S), mods: Modifiers::NONE },
     Fixed { how: "hold D", label: "rgb slider: slide orange/cyan", key: Some(Key::D), mods: Modifiers::NONE },
     Fixed { how: "hold F", label: "rgb slider: slide green/magenta", key: Some(Key::F), mods: Modifiers::NONE },
     Fixed { how: "alt-drag", label: "pan, every canvas (or middle-drag)", key: None, mods: Modifiers::ALT },
