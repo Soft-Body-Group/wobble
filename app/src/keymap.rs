@@ -2854,6 +2854,33 @@ mod num_tab_tests {
         assert!(take_search(&ctx, &mut raw), "Tab opens the search");
         assert!(raw.events.is_empty(), "and never reaches egui's focus traversal");
     }
+
+    /// A text field being typed into keeps its Tab: the browser's path bar
+    /// completes on it (imfram's `PathBar`), and the steal must not eat it.
+    #[test]
+    fn a_focused_text_field_keeps_its_tab() {
+        let ctx = egui::Context::default();
+        let mut text = String::from("/Users/");
+        let field = std::cell::Cell::new(egui::Id::NULL);
+        let mut pass = |events: Vec<egui::Event>| {
+            let mut raw = egui::RawInput { events, ..Default::default() };
+            let search = take_search(&ctx, &mut raw);
+            let left = raw.events.len();
+            let _ = ctx.run_ui(raw, |ui| {
+                field.set(ui.add(egui::TextEdit::singleline(&mut text).lock_focus(true)).id);
+            });
+            (search, left)
+        };
+        let _ = pass(vec![]);
+        ctx.memory_mut(|m| m.request_focus(field.get()));
+        let _ = pass(vec![]);
+        let _ = pass(vec![]);
+        let (search, left) = pass(tab(false));
+        assert!(!search, "Tab in a text field opened the node search");
+        assert_eq!(left, 2, "the field's Tab reached egui");
+        let (_, left) = pass(tab(true));
+        assert_eq!(left, 2, "and shift+Tab");
+    }
 }
 
 #[cfg(test)]
