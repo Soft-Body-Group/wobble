@@ -1150,8 +1150,11 @@ README has the user story. What must stay true:
 - **Nothing recompiles.** Forces are records the `step` kernel loops over
   (kind code + emitter MASK: a force acts on the emitters upstream of it,
   in flow order by `depth_of`); `topo_tag` is a constant. A new force kind
-  is a `ForceKind` arm, a code in the kernel's if-chain, and panel rows —
-  keep the `ForceParams` record one struct so switching kind keeps numbers.
+  is a `ForceKind` arm, a `Force` variant with its own record, its lanes
+  in `Force::flat` (the GPU packing view, and the old saved shape the
+  untagged `ForceDe` shim still loads — never remove a `Flat` field), a
+  code in the kernel's if-chain, and panel rows. A kind switch is
+  `Force::convert` (strength between accelerations, centre, reach).
 - **Field Lines' poles are placed on the CPU** (`field_charges`, the
   shader's `rnd` twin) into the table's charge block (`MAX_CHARGES`).
   `foot` re-homes newborns onto a pole and flips their direction to flow
