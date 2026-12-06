@@ -448,7 +448,10 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VO {
             if (t >= a.x) { rgb = mix(a.yzw, b.yzw, clamp((t - a.x) / max(b.x - a.x, 1e-5), 0.0, 1.0)); }
         }
     }
-    let col = vec4f(rgb, ru.v[1].w) * fade * mix(1.0, 0.12 + lr * lr * lr * 3.2, ru.v[4].z) * life4(ru.v[15], t);
+    let m = mix(1.0, 0.12 + lr * lr * lr * 3.2, ru.v[4].z) * life4(ru.v[15], t);
+    var col = vec4f(rgb, ru.v[1].w) * fade * m;
+    // Over: plain colour, and the fade is coverage.
+    if (ru.v[16].y > 0.5) { col = vec4f(rgb * fade * m, ru.v[16].z * fade); }
     if (col.w <= 1e-7) { return o; }
     let sz = life4(ru.v[14], t);
     if (sz <= 0.0) { return o; }
@@ -457,13 +460,24 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VO {
     let sp = length(p0.zw);
     var along = vec2f(1.0, 0.0);
     if (sp > 1e-5) { along = p0.zw / sp; }
-    let across = vec2f(-along.y, along.x);
     let len = (ru.v[3].x + ru.v[3].y * sp) * sz;
     let w = max(ru.v[3].z * sz, 0.35);
-    let hw = w * 1.5;
-    let hl = len * 0.5 + hw;
+    var hw = w * 1.5;
+    var hl = len * 0.5 + hw;
     let corner = vec2f(f32(vi & 1u) * 2.0 - 1.0, f32(vi >> 1u) * 2.0 - 1.0);
-    let qp = p + along * (corner.x * hl) + across * (corner.y * hw);
+    let sprite = ru.v[16].x > 0.5;
+    var lw = vec2f(len, w);
+    var q = vec2f(corner.x * hl, corner.y * 1.5);
+    if (sprite) {
+        // A round dot `w` across, its quad a pixel wider for the edge.
+        let rad = max(w * 0.5, 0.5);
+        hw = rad + 1.0;
+        hl = hw;
+        along = vec2f(1.0, 0.0);
+        lw = vec2f(rad, 0.0);
+        q = corner * hw;
+    }
+    let qp = p + along * (corner.x * hl) + vec2f(-along.y, along.x) * (corner.y * hw);
     // Behind the disc: hidden PER PIXEL, so the limb stays a clean circle
     // (culling whole streaks left notches where they crossed it). A streak
     // wholly inside the disc is skipped here, before it costs a fragment.
@@ -473,16 +487,30 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VO {
     }
     o.sp = qp;
     o.pos = vec4f(qp.x / ru.v[0].x * 2.0 - 1.0, 1.0 - qp.y / ru.v[0].y * 2.0, 0.0, 1.0);
-    o.q = vec2f(corner.x * hl, corner.y * 1.5);
+    o.q = q;
     o.col = col;
-    o.lw = vec2f(len, w);
+    o.lw = lw;
     return o;
 }
 
 @fragment
 fn fs(o: VO) -> @location(0) vec4f {
-    let d = max(abs(o.q.x) - o.lw.x * 0.5, 0.0) / o.lw.y;
-    var c = o.col * exp(-(o.q.y * o.q.y + d * d) * 2.2);
+    var k = 0.0;
+    if (ru.v[16].x > 0.5) {
+        // Sprite: solid in the middle, soft over the outer half, and at
+        // least a pixel of edge.
+        let r = length(o.q);
+        k = 1.0 - smoothstep(o.lw.x * 0.5, o.lw.x + 0.5, r);
+    } else {
+        let d = max(abs(o.q.x) - o.lw.x * 0.5, 0.0) / o.lw.y;
+        k = exp(-(o.q.y * o.q.y + d * d) * 2.2);
+    }
+    var c = o.col * k;
+    if (ru.v[16].y > 0.5) {
+        // Over: premultiplied, the colour times its coverage.
+        let a = clamp(o.col.w * k, 0.0, 1.0);
+        c = vec4f(o.col.rgb * a, a);
+    }
     if (o.behind > 0.5) {
         // One pixel of antialiased edge at the limb.
         c *= clamp(length(o.sp - ru.v[5].xy) - ru.v[5].z + 0.5, 0.0, 1.0);
@@ -498,12 +526,15 @@ pub struct ParticleRaster {
     tick: wgpu::ComputePipeline,
     sim_layout: wgpu::BindGroupLayout,
     draw: wgpu::RenderPipeline,
+    /// Premultiplied over, for a Render whose blend is Over.
+    draw_over: wgpu::RenderPipeline,
     draw_layout: wgpu::BindGroupLayout,
 }
 
 struct RenderSlot {
     buf: wgpu::Buffer,
     bind: wgpu::BindGroup,
+    over: bool,
 }
 
 pub struct ParticleLayer {
@@ -617,7 +648,12 @@ impl ParticleRaster {
             dst_factor: wgpu::BlendFactor::One,
             operation: wgpu::BlendOperation::Add,
         };
-        let draw = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let over = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let pipe = |blend: wgpu::BlendComponent| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("particles-draw"),
             layout: Some(&dpl),
             vertex: wgpu::VertexState {
@@ -632,7 +668,7 @@ impl ParticleRaster {
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: wgpu::TextureFormat::Rgba16Float,
-                    blend: Some(wgpu::BlendState { color: add, alpha: add }),
+                    blend: Some(wgpu::BlendState { color: blend, alpha: blend }),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
@@ -645,7 +681,8 @@ impl ParticleRaster {
             multiview_mask: None,
             cache: None,
         });
-        Self { reset, step, tick, sim_layout, draw, draw_layout }
+        let (draw, draw_over) = (pipe(add), pipe(over));
+        Self { reset, step, tick, sim_layout, draw, draw_over, draw_layout }
     }
 
     pub fn make_layer(&self, device: &wgpu::Device, w: u32, h: u32) -> ParticleLayer {
@@ -755,11 +792,12 @@ impl ParticleRaster {
                             wgpu::BindGroupEntry { binding: 1, resource: buf.as_entire_binding() },
                         ],
                     });
-                    layer.renders.push(RenderSlot { buf, bind });
+                    layer.renders.push(RenderSlot { buf, bind, over: false });
                 }
                 layer.renders.truncate(rs.len());
-                for (slot, r) in layer.renders.iter().zip(&rs) {
+                for (slot, r) in layer.renders.iter_mut().zip(&rs) {
                     queue.write_buffer(&slot.buf, 0, bytemuck::cast_slice(r));
+                    slot.over = r[65] > 0.5;
                 }
             }
             layer.render_hash = rh;
@@ -895,8 +933,8 @@ impl ParticleRaster {
                 multiview_mask: None,
             });
             if layer.slots > 0 {
-                pass.set_pipeline(&self.draw);
                 for r in &layer.renders {
+                    pass.set_pipeline(if r.over { &self.draw_over } else { &self.draw });
                     pass.set_bind_group(0, &r.bind, &[]);
                     pass.draw(0..4, 0..layer.slots);
                 }

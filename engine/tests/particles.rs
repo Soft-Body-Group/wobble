@@ -12,7 +12,7 @@ use engine::color::Colorspace;
 use engine::compositor::Compositor;
 use engine::graph::{Graph, NodeKind, PNode, ParticlesParams};
 use engine::nodes::particles::{
-    EmitParams, EmitShape, ForceKind, ForceParams, KillShape, ParticleGraph, RenderParams, PRESETS,
+    EmitParams, EmitShape, ForceKind, ForceParams, KillShape, ParticleGraph, RenderBlend, RenderMode, RenderParams, PRESETS,
 };
 use engine::timing::GpuTimer;
 use half::f16;
@@ -469,6 +469,43 @@ fn the_ramp_and_life_curves_draw() {
     let twice = total(&look(&|r| r.bright_life = [2.0; 4]));
     assert!((twice / plain - 2.0).abs() < 0.02, "{twice} vs {plain}");
     assert_eq!(comp.particle_layer_state(1).unwrap().1, 0, "a look edit, not a re-simulation");
+}
+
+/// Dots drawn over: solid coverage that never passes 1 and colour that
+/// never passes the particle's own, however many overlap; added up, the
+/// same particles burn past it.
+#[test]
+fn sprites_drawn_over_are_solid_and_never_add_up() {
+    let Some(ctx) = ctx() else { return };
+    let mut comp = Compositor::new(ctx.device.clone(), ctx.queue.clone(), 1);
+    let mut look = |blend: RenderBlend| {
+        let mut g = at(alone(fountain(W, H), W, H), 30.0);
+        if let Some(NodeKind::Particles(p)) = g.nodes.get_mut(&1) {
+            for n in p.graph.nodes.values_mut() {
+                if let PNode::Render(r) = n {
+                    *r = RenderParams {
+                        mode: RenderMode::Sprite,
+                        blend,
+                        width: 6.0,
+                        color: [1.0, 0.5, 0.25],
+                        color_end: [1.0, 0.5, 0.25],
+                        fade_in: 0.0,
+                        fade_out: 0.0,
+                        brightness: if blend == RenderBlend::Add { 40.0 } else { 1.0 },
+                        ..Default::default()
+                    };
+                }
+            }
+        }
+        frame(&ctx, &mut comp, &g, W, H)
+    };
+    let over = look(RenderBlend::Over);
+    dump("sprites_over", &over, W, H);
+    assert!(total(&over) > 1.0, "the dots drew");
+    assert!(over.iter().all(|q| q[3] <= 1.0 + 1e-3 && q[0] <= 1.0 + 2e-3 && q[1] <= 0.5 + 2e-3), "over never adds up");
+    assert!(over.iter().any(|q| q[3] > 0.99), "a dot is solid in its middle");
+    let add = look(RenderBlend::Add);
+    assert!(add.iter().any(|q| q[0] > 1.5), "the same dots added up burn past their colour");
 }
 
 /// Every preset at frame 90 of a 1920x1080 canvas, for a look.

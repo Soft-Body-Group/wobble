@@ -65,8 +65,8 @@ pub const CHARGE_BASE: usize = FORCE_BASE + FORCE_VEC4S * MAX_FORCES;
 /// A charge is two vec4s: `(x, y, z, q)` and `(link, -, -, -)`.
 pub const SIM_VEC4S: usize = CHARGE_BASE + 2 * MAX_CHARGES;
 /// vec4s in one Render's uniform: 6 of look, 8 colour-ramp stops, the
-/// size and brightness over life.
-pub const RENDER_VEC4S: usize = 16;
+/// size and brightness over life, and (mode, blend, opacity, -).
+pub const RENDER_VEC4S: usize = 17;
 /// Stops a Render's colour ramp may hold.
 pub const MAX_RAMP: usize = 8;
 
@@ -430,6 +430,29 @@ impl ForceParams {
     }
 }
 
+/// What a Render draws a particle as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum RenderMode {
+    /// A streak along its velocity: `streak` + `stretch` x speed long.
+    #[default]
+    Streak,
+    /// A round soft dot `width` px across, whatever its speed.
+    Sprite,
+}
+
+/// How a Render's particles combine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum RenderBlend {
+    /// Light, added up.
+    #[default]
+    Add,
+    /// Premultiplied over, at `opacity`: solid particles that hide what is
+    /// behind them. Drawn in slot order, NOT depth-sorted.
+    Over,
+}
+
 /// How a stream is drawn.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(default))]
@@ -463,6 +486,10 @@ pub struct RenderParams {
     /// sampled at t = 0, 1/3, 2/3, 1 and linear between.
     pub size_life: [f32; 4],
     pub bright_life: [f32; 4],
+    pub mode: RenderMode,
+    pub blend: RenderBlend,
+    /// Over: a particle's coverage at the middle of it (0..1).
+    pub opacity: f32,
 }
 
 impl Default for RenderParams {
@@ -483,6 +510,9 @@ impl Default for RenderParams {
             ramp: Vec::new(),
             size_life: [1.0; 4],
             bright_life: [1.0; 4],
+            mode: RenderMode::Streak,
+            blend: RenderBlend::Add,
+            opacity: 1.0,
         }
     }
 }
@@ -909,7 +939,11 @@ impl ParticlesParams {
             if mask == 0 || renders.len() >= MAX_RENDERS {
                 continue;
             }
-            let light = fin(r.brightness, 0.0, 1e6) * 0.02 / quality;
+            // Add: light, so divided by quality (more particles, same
+            // exposure). Over: plain colour times brightness; coverage is
+            // `opacity`.
+            let over = r.blend == RenderBlend::Over;
+            let light = if over { fin(r.brightness, 0.0, 1e6) } else { fin(r.brightness, 0.0, 1e6) * 0.02 / quality };
             let mut u = [0.0f32; RENDER_VEC4S * 4];
             u[0] = 0.0; // canvas w/h: filled by the compositor
             u[1] = 0.0;
@@ -951,6 +985,9 @@ impl ParticlesParams {
                 u[56 + k] = fin(r.size_life[k], 0.0, 64.0);
                 u[60 + k] = fin(r.bright_life[k], 0.0, 1e3);
             }
+            u[64] = if r.mode == RenderMode::Sprite { 1.0 } else { 0.0 };
+            u[65] = if over { 1.0 } else { 0.0 };
+            u[66] = fin(r.opacity, 0.0, 1.0);
             renders.push(u);
         }
         Compiled { sim, sim_hash, renders, slots, origin, substeps }

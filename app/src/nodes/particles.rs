@@ -17,7 +17,7 @@ use egui::{Color32, Painter, Pos2, Stroke};
 use engine::color::{primaries_matrix, Colorspace, Primaries};
 use engine::graph::{NodeKind, PNode, ParticlesParams};
 use engine::nodes::particles::{
-    EmitParams, EmitShape, ForceKind, ForceParams, KillShape, ParticleGraph, RenderParams, MAX_RAMP, PREFIX, PRESETS,
+    EmitParams, EmitShape, ForceKind, ForceParams, KillShape, ParticleGraph, RenderBlend, RenderMode, RenderParams, MAX_RAMP, PREFIX, PRESETS,
 };
 
 pub const TILES: usize = 2;
@@ -377,10 +377,28 @@ fn render_panel(ui: &mut egui::Ui, rcx: &mut RowCtx, r: &mut RenderParams, worki
     } else {
         ramp_rows(ui, rcx, r, &spec);
     }
+    ui.horizontal(|ui| {
+        ui.add_sized([widgets::LABEL_W, 16.0], egui::Label::new(egui::RichText::new("draw as").small()));
+        ui.selectable_value(&mut r.mode, RenderMode::Streak, egui::RichText::new("streaks").small());
+        ui.selectable_value(&mut r.mode, RenderMode::Sprite, egui::RichText::new("dots").small());
+    });
+    ui.horizontal(|ui| {
+        ui.add_sized([widgets::LABEL_W, 16.0], egui::Label::new(egui::RichText::new("blend").small()));
+        ui.selectable_value(&mut r.blend, RenderBlend::Add, egui::RichText::new("add (light)").small());
+        ui.selectable_value(&mut r.blend, RenderBlend::Over, egui::RichText::new("over (solid)").small())
+            .on_hover_text("premultiplied over: drawn in slot order, NOT depth-sorted, so which particle ends up on top is arbitrary");
+    });
     row!("brightness", r.brightness, 0.0, 10.0);
-    row!("streak px", r.streak, 0.0, 64.0);
-    row!("stretch", r.stretch, 0.0, 10.0);
-    row!("width px", r.width, 0.3, 16.0);
+    if r.blend == RenderBlend::Over {
+        row!("opacity", r.opacity, 0.0, 1.0);
+    }
+    if r.mode == RenderMode::Streak {
+        row!("streak px", r.streak, 0.0, 64.0);
+        row!("stretch", r.stretch, 0.0, 10.0);
+        row!("width px", r.width, 0.3, 16.0);
+    } else {
+        row!("size px", r.width, 0.3, 256.0);
+    }
     row!("fade in", r.fade_in, 0.0, 1.0);
     row!("fade out", r.fade_out, 0.0, 1.0);
     row!("vary", r.vary, 0.0, 1.0);
@@ -395,6 +413,10 @@ fn render_panel(ui: &mut egui::Ui, rcx: &mut RowCtx, r: &mut RenderParams, worki
         let [x, y] = &mut r.disc_center;
         let _ = widgets::drags(ui, rcx, "disc centre", &mut [x, y], 1.0, (-4096.0, 8192.0), &[]);
         row!("disc radius", r.disc_radius, 0.0, 4000.0);
+    }
+    if r.blend == RenderBlend::Over {
+        ui.weak("over: solid particles, each hiding what was drawn before it; not");
+        ui.weak("depth-sorted (slot order), so overlaps are arbitrary");
     }
     ui.weak("streaks of light, added up: length = streak + stretch x speed;");
     ui.weak("the colour runs from birth to death (or along the ramp) and fades");
