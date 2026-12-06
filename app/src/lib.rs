@@ -26254,7 +26254,7 @@ mod tests {
         let mut f = FieldGraph::default();
         f.nodes.insert(3, FieldNode::Const { value: 0.25, name: String::new() });
         f.nodes.insert(7, FieldNode::default());
-        f.nodes.insert(9, FieldNode::Math { op: MathOp::Mul, a: 1.0, b: 2.0 });
+        f.nodes.insert(9, FieldNode::Math { op: MathOp::Mul, a: 1.0, b: 2.0, k: 0.1 });
         // fBm's scale x driven by the Const, and the Math fed by the fBm.
         f.edges.insert((7, 0), 3);
         f.edges.insert((9, 0), 7);

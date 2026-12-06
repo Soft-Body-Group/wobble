@@ -331,7 +331,7 @@ fn voronoi(mode: VoronoiMode, scale: f32, jitter: f32, seed: f32) -> FieldNode {
 }
 
 fn math(op: MathOp) -> FieldNode {
-    FieldNode::Math { op, a: 0.0, b: 0.0 }
+    FieldNode::Math { op, a: 0.0, b: 0.0, k: 0.1 }
 }
 
 fn remap(in_lo: f32, in_hi: f32, out_lo: f32, out_hi: f32) -> FieldNode {

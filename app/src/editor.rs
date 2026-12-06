@@ -925,7 +925,7 @@ pub fn node_catalog() -> Vec<NodeEntry> {
             NodeKind::Field(fld::FieldNode::Const { value: 0.5, name: String::new() })
         }),
         e(FieldMath, "Math", false, |_| {
-            NodeKind::Field(fld::FieldNode::Math { op: fld::MathOp::Add, a: 0.0, b: 0.0 })
+            NodeKind::Field(fld::FieldNode::Math { op: fld::MathOp::Add, a: 0.0, b: 0.0, k: 0.1 })
         }),
         e(FieldMath, "Mix", false, |_| {
             NodeKind::Field(fld::FieldNode::Mix { a: 0.0, b: 1.0, t: 0.5 })
@@ -12459,7 +12459,7 @@ mod tests {
         let fbm = g.add(NodeKind::Field(F::default()), Pos2::ZERO);
         let shape = g.add(NodeKind::Field(F::MaskIn), Pos2::ZERO);
         let math = |g: &mut EditorGraph| {
-            g.add(NodeKind::Field(F::Math { op: engine::field::MathOp::Add, a: 0.0, b: 0.0 }), Pos2::ZERO)
+            g.add(NodeKind::Field(F::Math { op: engine::field::MathOp::Add, a: 0.0, b: 0.0, k: 0.1 }), Pos2::ZERO)
         };
         let (m1, m2) = (math(&mut g), math(&mut g));
         g.connect(m1, 0, num);

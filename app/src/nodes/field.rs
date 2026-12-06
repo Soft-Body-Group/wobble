@@ -200,7 +200,7 @@ pub(crate) fn panel(
             row(ui, rcx, "seed", seed, 0.0, 256.0, Some(3));
             row(ui, rcx, "speed x", speed, -4.0, 4.0, None);
         }
-        FieldNode::Math { op, a, b } => {
+        FieldNode::Math { op, a, b, k } => {
             egui::ComboBox::from_id_salt(("fld-op", node))
                 .selected_text(op.name())
                 .show_ui(ui, |ui| {
@@ -209,7 +209,18 @@ pub(crate) fn panel(
                     }
                 });
             row(ui, rcx, "a", a, -4.0, 4.0, Some(0));
-            row(ui, rcx, "b", b, -4.0, 4.0, Some(1));
+            // A unary op never reads b; the smooth ones read k as well.
+            if !op.unary() {
+                let lab = match op {
+                    MathOp::Step | MathOp::Smoothstep => "edge",
+                    _ => "b",
+                };
+                row(ui, rcx, lab, b, -4.0, 4.0, Some(1));
+            }
+            if op.uses_k() {
+                let lab = if *op == MathOp::Smoothstep { "width" } else { "k" };
+                row(ui, rcx, lab, k, 0.0, 1.0, Some(2));
+            }
         }
         FieldNode::Mix { a, b, t } => {
             row(ui, rcx, "a", a, -4.0, 4.0, Some(0));

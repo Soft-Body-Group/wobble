@@ -400,6 +400,14 @@ impl VoronoiMode {
     }
 }
 
+/// What a Math node does with `a` and `b` (and `k`, for the smooth ones).
+///
+/// Unary ops read `a` alone. `Step` is 1 where `a >= b` (b the edge);
+/// `Smoothstep` ramps 0..1 across `b - k/2 .. b + k/2` (b the edge, k its
+/// width, so k 0 is a step); `SmoothMin` / `SmoothMax` blend min and max
+/// over a band `k` wide (Quilez's polynomial). `Pow` keeps the sign of `a`:
+/// -0.5 ^ 2 is -0.25, so a signed field raised to a power stays signed.
+/// Angles are radians.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum MathOp {
@@ -411,10 +419,22 @@ pub enum MathOp {
     Min,
     Max,
     Pow,
+    Sin,
+    Cos,
+    Abs,
+    Fract,
+    Floor,
+    Mod,
+    Step,
+    Smoothstep,
+    Sign,
+    OneMinus,
+    SmoothMin,
+    SmoothMax,
 }
 
 impl MathOp {
-    pub const ALL: [MathOp; 7] = [
+    pub const ALL: [MathOp; 19] = [
         MathOp::Add,
         MathOp::Sub,
         MathOp::Mul,
@@ -422,6 +442,18 @@ impl MathOp {
         MathOp::Min,
         MathOp::Max,
         MathOp::Pow,
+        MathOp::Sin,
+        MathOp::Cos,
+        MathOp::Abs,
+        MathOp::Fract,
+        MathOp::Floor,
+        MathOp::Mod,
+        MathOp::Step,
+        MathOp::Smoothstep,
+        MathOp::Sign,
+        MathOp::OneMinus,
+        MathOp::SmoothMin,
+        MathOp::SmoothMax,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -432,18 +464,33 @@ impl MathOp {
             MathOp::Min => "min",
             MathOp::Max => "max",
             MathOp::Pow => "power",
+            MathOp::Sin => "sin",
+            MathOp::Cos => "cos",
+            MathOp::Abs => "abs",
+            MathOp::Fract => "fract",
+            MathOp::Floor => "floor",
+            MathOp::Mod => "modulo",
+            MathOp::Step => "step",
+            MathOp::Smoothstep => "smoothstep",
+            MathOp::Sign => "sign",
+            MathOp::OneMinus => "one minus",
+            MathOp::SmoothMin => "smooth min",
+            MathOp::SmoothMax => "smooth max",
         }
     }
+    /// Reads `a` only.
+    pub fn unary(self) -> bool {
+        matches!(
+            self,
+            MathOp::Sin | MathOp::Cos | MathOp::Abs | MathOp::Fract | MathOp::Floor | MathOp::Sign | MathOp::OneMinus
+        )
+    }
+    /// Reads `k` as well.
+    pub fn uses_k(self) -> bool {
+        matches!(self, MathOp::Smoothstep | MathOp::SmoothMin | MathOp::SmoothMax)
+    }
     fn code(self) -> f32 {
-        match self {
-            MathOp::Add => 0.0,
-            MathOp::Sub => 1.0,
-            MathOp::Mul => 2.0,
-            MathOp::Div => 3.0,
-            MathOp::Min => 4.0,
-            MathOp::Max => 5.0,
-            MathOp::Pow => 6.0,
-        }
+        self as u32 as f32
     }
 }
 
@@ -575,7 +622,15 @@ pub enum FieldNode {
         /// Multiplier on the Noise node's global speed; see `Fbm::speed`.
         speed: f32,
     },
-    Math { op: MathOp, a: f32, b: f32 },
+    Math {
+        op: MathOp,
+        a: f32,
+        b: f32,
+        /// The smooth ops' width (socket 2, appended); 0.1 for a setup from
+        /// before it.
+        #[cfg_attr(feature = "serde", serde(default = "tenth_f32"))]
+        k: f32,
+    },
     Mix { a: f32, b: f32, t: f32 },
     Remap { in_lo: f32, in_hi: f32, out_lo: f32, out_hi: f32, clamp: bool },
     /// Rewrites the coordinate its source is evaluated at — the domain warp
@@ -634,6 +689,11 @@ pub enum FieldNode {
 #[cfg(feature = "serde")]
 fn one_f32() -> f32 {
     1.0
+}
+
+#[cfg(feature = "serde")]
+fn tenth_f32() -> f32 {
+    0.1
 }
 
 impl Default for FieldNode {
@@ -727,7 +787,7 @@ impl FieldNode {
                 fi("size y", 3),
                 fi("feather", 4),
             ],
-            FieldNode::Math { .. } => vec![fi("a", 0), fi("b", 1)],
+            FieldNode::Math { .. } => vec![fi("a", 0), fi("b", 1), fi("k", 3)],
             FieldNode::Mix { .. } => vec![fi("a", 0), fi("b", 1), fi("t", 2)],
             FieldNode::Remap { .. } => vec![fi("field", 0)],
             // The SAME index means the same thing in both modes (amount is
@@ -775,6 +835,7 @@ impl FieldNode {
             (FieldNode::Shape { feather, .. }, 4) => *feather,
             (FieldNode::Math { a, .. }, 0) => *a,
             (FieldNode::Math { b, .. }, 1) => *b,
+            (FieldNode::Math { k, .. }, 2) => *k,
             (FieldNode::Mix { a, .. }, 0) => *a,
             (FieldNode::Mix { b, .. }, 1) => *b,
             (FieldNode::Mix { t, .. }, 2) => *t,
@@ -808,6 +869,7 @@ impl FieldNode {
             (FieldNode::Shape { feather, .. }, 4) => feather,
             (FieldNode::Math { a, .. }, 0) => a,
             (FieldNode::Math { b, .. }, 1) => b,
+            (FieldNode::Math { k, .. }, 2) => k,
             (FieldNode::Mix { a, .. }, 0) => a,
             (FieldNode::Mix { b, .. }, 1) => b,
             (FieldNode::Mix { t, .. }, 2) => t,
@@ -942,10 +1004,11 @@ impl FieldNode {
                 put(v, 4, mode.code());
                 put(v, 5, speed);
             }
-            FieldNode::Math { op, a, b } => {
+            FieldNode::Math { op, a, b, k } => {
                 put(v, 0, a);
                 put(v, 1, b);
                 put(v, 2, op.code());
+                put(v, 3, k);
             }
             FieldNode::Mix { a, b, t } => {
                 put(v, 0, a);
@@ -1204,14 +1267,42 @@ fn nzf_spline(p0: vec2f, base: u32, off: vec2f, fscale: f32) -> f32 {
     let h = max(feath * fscale * 0.5, 1e-6);
     return 1.0 - smoothstep(-h, h, dist);
 }
-fn nzf_math(a: f32, b: f32, op: f32) -> f32 {
-    if (op == 1.0) { return a - b; }
-    if (op == 2.0) { return a * b; }
-    if (op == 3.0) { return a / select(b, 1e-5, abs(b) < 1e-5); }
-    if (op == 4.0) { return min(a, b); }
-    if (op == 5.0) { return max(a, b); }
-    if (op == 6.0) { return pow(max(a, 0.0), b); }
-    return a + b;
+// Codes are `MathOp as u32`. The op is a uniform, so the branch is the
+// same for every pixel.
+fn nzf_math(a: f32, b: f32, k: f32, op: f32) -> f32 {
+    if (op < 6.5) {
+        if (op == 1.0) { return a - b; }
+        if (op == 2.0) { return a * b; }
+        if (op == 3.0) { return a / select(b, 1e-5, abs(b) < 1e-5); }
+        if (op == 4.0) { return min(a, b); }
+        if (op == 5.0) { return max(a, b); }
+        if (op == 6.0) { return select(1.0, -1.0, a < 0.0) * pow(abs(a), b); }
+        return a + b;
+    }
+    if (op == 7.0) { return sin(a); }
+    if (op == 8.0) { return cos(a); }
+    if (op == 9.0) { return abs(a); }
+    if (op == 10.0) { return a - floor(a); }
+    if (op == 11.0) { return floor(a); }
+    if (op == 12.0) {
+        let d = select(b, 1e-5, abs(b) < 1e-5);
+        return a - d * floor(a / d);
+    }
+    if (op == 13.0) { return select(0.0, 1.0, a >= b); }
+    if (op == 14.0) {
+        let h = max(abs(k) * 0.5, 1e-6);
+        let t = clamp((a - b + h) / (2.0 * h), 0.0, 1.0);
+        return t * t * (3.0 - 2.0 * t);
+    }
+    if (op == 15.0) { return sign(a); }
+    if (op == 16.0) { return 1.0 - a; }
+    let kk = max(k, 1e-6);
+    if (op == 17.0) {
+        let h = max(kk - abs(a - b), 0.0) / kk;
+        return min(a, b) - h * h * kk * 0.25;
+    }
+    let h = max(kk - abs(a - b), 0.0) / kk;
+    return max(a, b) + h * h * kk * 0.25;
 }
 "#;
 
@@ -1416,9 +1507,10 @@ fn emit(
         FieldNode::Math { .. } => {
             writeln!(
                 body,
-                "    return nzf_math({}, {}, {});",
+                "    return nzf_math({}, {}, {}, {});",
                 arg(0, "p"),
                 arg(1, "p"),
+                arg(2, "p"),
                 lit(2)
             )
             .unwrap();
@@ -1878,7 +1970,13 @@ fn voronoi_cpu(p: [f32; 2], jit: f32, seed: u32, mode: f32, t: f32) -> f32 {
     f1.clamp(0.0, 1.0)
 }
 
+/// [`math_k_cpu`] with the default smooth width (a 2dini Math has no `k`).
 pub(crate) fn math_cpu(a: f32, b: f32, op: MathOp) -> f32 {
+    math_k_cpu(a, b, 0.1, op)
+}
+
+/// `nzf_math` in the shader.
+pub(crate) fn math_k_cpu(a: f32, b: f32, k: f32, op: MathOp) -> f32 {
     match op {
         MathOp::Add => a + b,
         MathOp::Sub => a - b,
@@ -1886,7 +1984,47 @@ pub(crate) fn math_cpu(a: f32, b: f32, op: MathOp) -> f32 {
         MathOp::Div => a / if b.abs() < 1e-5 { 1e-5 } else { b },
         MathOp::Min => a.min(b),
         MathOp::Max => a.max(b),
-        MathOp::Pow => a.max(0.0).powf(b),
+        MathOp::Pow => {
+            let m = a.abs().powf(b);
+            if a < 0.0 { -m } else { m }
+        }
+        MathOp::Sin => a.sin(),
+        MathOp::Cos => a.cos(),
+        MathOp::Abs => a.abs(),
+        MathOp::Fract => a - a.floor(),
+        MathOp::Floor => a.floor(),
+        MathOp::Mod => {
+            let d = if b.abs() < 1e-5 { 1e-5 } else { b };
+            a - d * (a / d).floor()
+        }
+        MathOp::Step => {
+            if a >= b { 1.0 } else { 0.0 }
+        }
+        MathOp::Smoothstep => {
+            let h = (k.abs() * 0.5).max(1e-6);
+            let t = ((a - b + h) / (2.0 * h)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        }
+        // WGSL's sign: 0 at 0 (Rust's signum is 1 there).
+        MathOp::Sign => {
+            if a > 0.0 {
+                1.0
+            } else if a < 0.0 {
+                -1.0
+            } else {
+                0.0
+            }
+        }
+        MathOp::OneMinus => 1.0 - a,
+        MathOp::SmoothMin | MathOp::SmoothMax => {
+            let kk = k.max(1e-6);
+            let h = (kk - (a - b).abs()).max(0.0) / kk;
+            if op == MathOp::SmoothMin {
+                a.min(b) - h * h * kk * 0.25
+            } else {
+                a.max(b) + h * h * kk * 0.25
+            }
+        }
     }
 }
 
@@ -2003,7 +2141,7 @@ pub fn eval_one(
                 phase * speed,
             )
         }
-        FieldNode::Math { op, a, b } => math_cpu(arg!(0, p, a), arg!(1, p, b), op),
+        FieldNode::Math { op, a, b, k } => math_k_cpu(arg!(0, p, a), arg!(1, p, b), arg!(2, p, k), op),
         FieldNode::Mix { a, b, t } => {
             let (x, y, k) = (arg!(0, p, a), arg!(1, p, b), arg!(2, p, t).clamp(0.0, 1.0));
             x + (y - x) * k
@@ -2219,7 +2357,7 @@ mod warp_socket_tests {
             3,
             FieldNode::Shape { kind: ShapeKind::Ellipse, center: [0.5, 0.25], size: [0.12, 0.12], feather: 0.01 },
         );
-        g.nodes.insert(4, FieldNode::Math { op: MathOp::Mul, a: 0.0, b: 0.05 });
+        g.nodes.insert(4, FieldNode::Math { op: MathOp::Mul, a: 0.0, b: 0.05, k: 0.1 });
         let mut w = FieldNode::Warp { mode: WarpMode::Offset, amount: 0.0 };
         g.edges.insert((5, 0), 1);
         g.edges.insert((5, by_name(&w, "x")), 2);
@@ -2344,5 +2482,81 @@ mod knee_tests {
             }
         }
         assert_eq!(flat, 0, "{flat} samples with no gradient");
+    }
+}
+
+#[cfg(test)]
+mod math_tests {
+    use super::*;
+
+    /// Sub with a = 1 and only b wired reads the literal 1 for a: 1 - ridged
+    /// is dark lines on white, and a Pow after it keeps that.
+    #[test]
+    fn an_unwired_socket_reads_its_literal_beside_a_wired_one() {
+        let mut g = FieldGraph::default();
+        let mut ridged = FieldNode::default();
+        if let FieldNode::Fbm { mode, .. } = &mut ridged {
+            *mode = FieldFbmMode::Ridged;
+        }
+        g.nodes.insert(1, ridged);
+        g.nodes.insert(2, FieldNode::Math { op: MathOp::Sub, a: 1.0, b: 0.0, k: 0.1 });
+        g.nodes.insert(3, FieldNode::Math { op: MathOp::Pow, a: 0.0, b: 2.5, k: 0.1 });
+        g.edges.insert((2, 1), 1);
+        g.edges.insert((3, 0), 2);
+        g.out = Some(3);
+        for p in [[0.1, 0.2], [0.5, 0.33], [0.77, 0.05]] {
+            let mut r = g.clone();
+            r.out = Some(1);
+            let v = eval_cpu(&r, p, 0.0, 0.0, 1.0);
+            let want = (1.0 - v).powf(2.5);
+            assert!((eval_cpu(&g, p, 0.0, 0.0, 1.0) - want).abs() < 1e-6);
+        }
+        let mut fns = Vec::new();
+        compile(9, &g, 0, "0.0", &mut fns).unwrap();
+        let body = &fns.iter().find(|(n, _)| n == "nz9_2").unwrap().1;
+        assert!(body.contains("nzf_math(P.v["), "a reads its uniform lane: {body}");
+    }
+
+    #[test]
+    fn the_math_ops_mean_what_they_say() {
+        let m = |op, a, b| math_k_cpu(a, b, 0.2, op);
+        assert_eq!(m(MathOp::Pow, -0.5, 2.0), -0.25, "pow keeps the sign");
+        assert_eq!(m(MathOp::Pow, 0.5, 2.0), 0.25);
+        assert_eq!(m(MathOp::Abs, -0.3, 9.0), 0.3);
+        assert!((m(MathOp::Fract, -0.25, 0.0) - 0.75).abs() < 1e-6);
+        assert_eq!(m(MathOp::Floor, -0.25, 0.0), -1.0);
+        assert!((m(MathOp::Mod, -0.5, 2.0) - 1.5).abs() < 1e-6);
+        assert_eq!(m(MathOp::Step, 0.5, 0.5), 1.0);
+        assert_eq!(m(MathOp::Step, 0.49, 0.5), 0.0);
+        assert_eq!(m(MathOp::Smoothstep, 0.5, 0.5), 0.5);
+        assert_eq!(m(MathOp::Smoothstep, 0.61, 0.5), 1.0);
+        assert_eq!(m(MathOp::Smoothstep, 0.39, 0.5), 0.0);
+        assert_eq!(m(MathOp::Sign, 0.0, 0.0), 0.0);
+        assert_eq!(m(MathOp::OneMinus, 0.25, 7.0), 0.75);
+        assert_eq!(m(MathOp::SmoothMin, 0.0, 1.0), 0.0, "far apart it is min");
+        assert!(m(MathOp::SmoothMin, 0.5, 0.5) < 0.5, "close it dips below");
+        assert!(m(MathOp::SmoothMax, 0.5, 0.5) > 0.5);
+        for op in MathOp::ALL {
+            if op.unary() {
+                assert_eq!(m(op, 0.3, 1.0), m(op, 0.3, -5.0), "{op:?} reads b");
+            }
+        }
+    }
+
+    #[test]
+    fn math_k_is_an_appended_socket() {
+        let mut n = FieldNode::Math { op: MathOp::SmoothMin, a: 0.0, b: 0.0, k: 0.3 };
+        assert_eq!(n.inputs()[2].name, "k");
+        assert_eq!(n.literal(2), Some(0.3));
+        assert!(n.set_literal(2, 0.5));
+        assert_eq!(n.inputs()[0].name, "a");
+        assert_eq!(n.inputs()[1].name, "b");
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn an_old_math_reads_k_a_tenth() {
+        let n: FieldNode = serde_json::from_str(r#"{"Math":{"op":"Mul","a":1.0,"b":2.0}}"#).unwrap();
+        assert_eq!(n.literal(2), Some(0.1));
     }
 }

@@ -368,7 +368,7 @@ fn cpu_matches_the_gpu() {
             speed: 1.0,
         },
     );
-    sub.nodes.insert(5, FieldNode::Math { op: engine::field::MathOp::Mul, a: 1.0, b: 1.0 });
+    sub.nodes.insert(5, FieldNode::Math { op: engine::field::MathOp::Mul, a: 1.0, b: 1.0, k: 0.1 });
     sub.edges.insert((2, 0), 1);
     sub.edges.insert((3, 0), 2);
     sub.edges.insert((3, 1), 2);
@@ -835,7 +835,7 @@ fn a_curl_amount_from_a_shape_warps_only_inside_it() {
             feather: 0.01,
         },
     );
-    g.nodes.insert(4, FieldNode::Math { op: engine::field::MathOp::Mul, a: 0.0, b: 0.05 });
+    g.nodes.insert(4, FieldNode::Math { op: engine::field::MathOp::Mul, a: 0.0, b: 0.05, k: 0.1 });
     let mut w = FieldNode::Warp { mode: WarpMode::Offset, amount: 0.0 };
     let at = |w: &FieldNode, n: &str| w.inputs().iter().position(|i| i.name == n).unwrap();
     g.edges.insert((5, 0), 1);
@@ -871,5 +871,33 @@ fn a_curl_amount_from_a_shape_warps_only_inside_it() {
         let cpu = engine::field::eval_cpu(&g, p, 0.0, 0.0, 1.0);
         let gpu = warped[y * W as usize + x];
         assert!((cpu - gpu).abs() < 6e-3, "({x},{y}): cpu {cpu} gpu {gpu}");
+    }
+}
+
+/// Every Math op on the GPU is the CPU's, across a signed `a`.
+#[test]
+fn every_math_op_matches_the_cpu() {
+    use engine::field::MathOp;
+    let Some(ctx) = ctx() else { return };
+    let mut comp = Compositor::new(ctx.device.clone(), ctx.queue.clone(), 4);
+    comp.ensure_output(W, H);
+    for op in MathOp::ALL {
+        let mut g = FieldGraph::default();
+        g.nodes.insert(1, FieldNode::Coord { kind: CoordKind::X, scale: 1.0 });
+        g.nodes.insert(2, FieldNode::Remap { in_lo: 0.0, in_hi: 1.0, out_lo: -2.0, out_hi: 2.0, clamp: false });
+        g.nodes.insert(3, FieldNode::Math { op, a: 0.0, b: 0.7, k: 0.4 });
+        g.edges.insert((2, 0), 1);
+        g.edges.insert((3, 0), 2);
+        g.out = Some(3);
+        let img = render(&ctx, &mut comp, &comp_of(g.clone()));
+        for x in [3usize, 60, 100, 128, 150, 170, 200, 250] {
+            let y = 10usize;
+            let p = [(x as f32 + 0.5) / W as f32, (y as f32 + 0.5) / W as f32];
+            let cpu = engine::field::eval_cpu(&g, p, 0.0, 0.0, 1.0);
+            let gpu = img[y * W as usize + x];
+            // The output is half float: compare relatively for big values.
+            let tol = 6e-3 * cpu.abs().max(1.0);
+            assert!((cpu - gpu).abs() < tol, "{op:?} at x {x}: cpu {cpu} gpu {gpu}");
+        }
     }
 }
