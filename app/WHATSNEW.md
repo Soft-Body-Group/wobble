@@ -4,6 +4,38 @@ Shown once, on the first launch of a new version (`app/src/whatsnew.rs`).
 Newest first: a `## <version>` heading over `- ` bullets, a `**bold**` lead
 drawn strong. Plain words for the people using wobble, not commit messages.
 
+## 0.1.0-alpha.15
+- **Model, Lamp, Neon Render** (new): animated glTF through a Camera, dark glossy facets with glowing lines, motion blur, bloom and depth. Point and sun lamps, a 3D > Mesh menu of primitives, Blender's G / R / S with axis locks and typed values. A picture on a Model is laid on through its UVs.
+- **Light Leak** (new): film light leaks from the edge of frame, drifting and flickering.
+- **Diffusion Blur** (new): the average of several blurs at growing sizes, as a blur or a glow.
+- **Sphere** (new): a latlong picture on a lit disc.
+- **Write**: layered PSD output, 8, 16 and 32-bit float.
+- **Particles**: image inputs (an image force, emit where a picture is bright, colour from a picture), Attractor force, kill shapes, bursts, colour, size and brightness over life, dots as well as streaks, Slider nodes drive values. The viewer simulates as you go.
+- **Noise**: Gabor noise, more Voronoi modes and distances, Advect, Curve, Bias Gain, Time and Transform nodes, more Math ops, a colour ramp, coordinate inputs, sampling through a UV map or position pass, a latlong projection. fBm has a soft knee instead of a hard clip. Every inner Output is an output outside.
+- **Quick create**: moved to shift+Tab. ctrl+Tab shows every key and the node it adds, click one to assign it.
+- **Tab search**: names from other tools find the wobble node (roto finds Spline, merge finds Blend).
+- **Keyboard map**: an "all keys" cap on each key strip shows the pane's keys.
+- **Graph**: a slow node wears a red outline of its own icon, a viewed node wears two rings.
+- **Graph**: every node labels its inputs (shift+L hides them). Nodes with more than 3 inputs draw as a bar.
+- **Graph**: node look and noodle style are separate settings, noodles bendy, straight or elbow.
+- **Graph**: tap . or double-click a wire for a dot, pull a noodle out of a dot by its handle.
+- **Graph**: hold C and drag a node to slide it along its wires.
+- **Clipboard**: ⌘V an image over the graph makes a Load. ⌘C over the viewer copies the picture.
+- **Viewer**: H toggles the HUD sliders, a V tap toggles the gizmos. hud via picks which input the upstream gizmos come through.
+- **Viewer**: on a Mac EDR screen, the spline HUD can draw brighter than white (hdr toggle).
+- **Sliders**: paired x/y sliders for every scale pair and Blur, Glow, Diffuse size. A note on how to change a slider's range when you push its end.
+- **Roto**: S starts a shape, then clicks add points. M makes points smooth or cusp. Delete drops picked points. Each shape has its own HUD colour.
+- **Warp**: S-click on a curve inserts a point.
+- **Blur**: wide sizes are round and smooth, separate x and y.
+- **Luma Key / Grade zones**: no ceiling, unclamped by default.
+- **Text**: any installed font by family and style.
+- **Dope sheet**: zooms and frames like the curve editor.
+- **Properties**: narrow panels open wider. Grade's gain goes to 1000.
+- **Env, Refract, Relight**: the latlong matches Blender's (it was mirrored).
+- **Project**: saving over a comp already in the shot asks to overwrite or save the next version.
+- **Scrub**: selects mode, bins, sound files as clips, stereo WAVs play, speed changes keep their pitch. A controls panel with clip speed, transform, colour and text animations.
+- **Path bar**: Tab completion leaves the caret at the end, shift+Tab cycles back.
+
 ## 0.1.0-alpha.14
 - **DiffusionLight** (new): an HDR latlong of the lighting, per frame, from the plate. LuxDiT as a second model on NVIDIA GPUs.
 - **Normals** (new): normals for a clip.

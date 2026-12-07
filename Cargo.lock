@@ -291,7 +291,7 @@ dependencies = [
 
 [[package]]
 name = "app"
-version = "0.1.0-alpha.14"
+version = "0.1.0-alpha.15"
 dependencies = [
  "ab_glyph",
  "anyhow",
