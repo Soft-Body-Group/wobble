@@ -8,9 +8,9 @@
 //!   than anything else on screen; these marks are multiplied by
 //!   [`crate::ink::hdr_boost`] there (1 on SDR, the viewer's "hdr" toggle
 //!   off, or `WOBBLE_SDR=1`), the same gain the spline HUD takes.
-//! - **A real SDF.** The viewed mark is two rings with beads between them
-//!   that melt into both (a smooth union), which a stack of epaint circles
-//!   cannot draw: it is evaluated per pixel, anti-aliased off its distance.
+//! - **A real SDF.** The viewed mark is one line round the node, a sine
+//!   circle for slot A and a square-wave circle for slot B, evaluated per
+//!   pixel and anti-aliased off its distance.
 //!
 //! Each mark is one paint callback IN the graph's layer, at the point it
 //! was asked for, so it sits in the draw order exactly where egui shapes
@@ -48,12 +48,6 @@ fn vs(v: VIn) -> VOut {
     return o;
 }
 
-// Polynomial smooth minimum: the union that lets a bead MELT into a ring.
-fn smin(a: f32, b: f32, k: f32) -> f32 {
-    let h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
-    return mix(b, a, h) - k * h * (1.0 - h);
-}
-
 // Colours are display-encoded (as egui's are on a unorm or extended-sRGB
 // surface). An sRGB target (the headless UI shot) re-encodes on store, so
 // there they go out linear.
@@ -72,28 +66,50 @@ fn fs(i: VOut) -> @location(0) vec4f {
     if (i.a.w < 0.5) {
         return out(i.color);
     }
-    // a = (bead-circle radius, half the gap between the rings, ring
-    //      stroke width, bead count); b = (bead radius, blend, turn, glow).
-    // Everything in physical pixels, so the edge is one pixel wide.
+    // a = (mean radius, wave amplitude, line width, wave count);
+    // b = (square?, unused, turn, glow). Physical pixels, so the edge is
+    // one pixel wide. ONE line: a sine circle (slot A) or a square-wave
+    // circle (slot B).
     let p = i.local;
-    let d = length(p);
+    let d = max(length(p), 1e-4);
     let rm = i.a.x;
-    let hg = i.a.y;
+    let amp = i.a.y;
     let w = i.a.z;
     let n = i.a.w;
-    let r1 = abs(d - (rm - hg)) - 0.5 * w;
-    let r2 = abs(d - (rm + hg)) - 0.5 * w;
-    let sector = 6.2831853 / n;
     let ang = atan2(p.y, p.x) - i.b.z;
-    let a2 = ang - sector * floor(ang / sector + 0.5);
-    let q = vec2f(cos(a2), sin(a2)) * d - vec2f(rm, 0.0);
-    let bead = length(q) - i.b.x;
-    let k = i.b.y;
-    let sd = smin(smin(r1, bead, k), r2, k);
+    var sd: f32;
+    if (i.b.x < 0.5) {
+        // Distance to r = rm + amp sin(n ang), first order: the radial
+        // gap over the curve's slope, so the line keeps its width on the
+        // steep parts of the wave.
+        let f = rm + amp * sin(n * ang);
+        let df = amp * n * cos(n * ang) / d;
+        sd = abs(d - f) / sqrt(1.0 + df * df) - 0.5 * w;
+    } else {
+        // Square wave: per period an outer arc, an inner arc and the two
+        // radial risers joining them, measured exactly in the period's
+        // own frame.
+        let s = 6.2831853 / n;
+        let a2 = ang - s * floor(ang / s + 0.5);
+        let q = vec2f(cos(a2), sin(a2)) * d;
+        let ro = rm + amp;
+        let ri = rm - amp;
+        let h = 0.25 * s;
+        let aa = abs(a2);
+        let eo = vec2f(cos(h), sin(h));
+        let qa = vec2f(q.x, abs(q.y));
+        var dist = 1e9;
+        // Outer arc |a2| < h, inner arc h < |a2| < s/2.
+        if (aa < h) { dist = abs(d - ro); } else { dist = min(dist, length(qa - eo * ro)); }
+        if (aa > h) { dist = min(dist, abs(d - ri)); } else { dist = min(dist, length(qa - eo * ri)); }
+        // The riser at angle h, from ri to ro.
+        let t = clamp(dot(qa, eo), ri, ro);
+        dist = min(dist, length(qa - eo * t));
+        sd = dist - 0.5 * w;
+    }
     let cov = clamp(0.5 - sd, 0.0, 1.0);
-    // A little light off the outer edge, so a bright mark reads as lit
-    // rather than painted; nothing inside the inner ring.
-    let glow = i.b.w * exp(-max(sd, 0.0) / max(w * 1.6, 1.0)) * step(0.0, sd) * step(rm + hg, d);
+    // A little light around the line, so a bright mark reads as lit.
+    let glow = i.b.w * exp(-max(sd, 0.0) / max(w * 1.6, 1.0)) * step(0.0, sd);
     let a = clamp(cov + glow * (1.0 - cov), 0.0, 1.0);
     return out(i.color * a);
 }
@@ -182,30 +198,31 @@ enum Mark {
     /// Tessellated in points: coverage in the vertex alpha, one flat
     /// display-encoded colour (gain applied, may pass 1) for all of it.
     Tinted(epaint::Mesh, [f32; 3]),
-    Beads(Beads),
+    Wave(Wave),
 }
 
-/// The viewed-node mark: two rings, `n` beads between them melting into
-/// both. All lengths in points.
+/// The viewed-node mark: one line round the node, wavy. All lengths in
+/// points.
 #[derive(Clone, Copy)]
-pub struct Beads {
+pub struct Wave {
     pub c: Pos2,
-    /// Radius of the circle the beads sit on (between the rings).
+    /// Mean radius.
     pub mid: f32,
-    pub half_gap: f32,
+    pub amp: f32,
     pub width: f32,
-    pub bead_r: f32,
+    /// Whole waves round the circle.
     pub n: u32,
-    pub blend: f32,
+    /// A square wave (slot B) instead of a sine (slot A).
+    pub square: bool,
     pub turn: f32,
     pub glow: f32,
     /// Premultiplied, display-encoded, gain already applied.
     pub color: [f32; 4],
 }
 
-impl Beads {
+impl Wave {
     fn reach(&self) -> f32 {
-        self.mid + self.half_gap + self.width + self.width * 6.0
+        self.mid + self.amp + self.width * 7.0
     }
 }
 
@@ -244,7 +261,7 @@ impl egui_wgpu::CallbackTrait for GlowCallback {
                     }));
                     idx.extend(mesh.indices.iter().map(|i| base + i));
                 }
-                Mark::Beads(b) => {
+                Mark::Wave(b) => {
                     let base = verts.len() as u32;
                     let e = b.reach();
                     for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
@@ -253,8 +270,8 @@ impl egui_wgpu::CallbackTrait for GlowCallback {
                             pos: ndc(b.c + off),
                             color: b.color,
                             local: [off.x * ppp, off.y * ppp],
-                            a: [b.mid * ppp, b.half_gap * ppp, b.width * ppp, b.n.max(1) as f32],
-                            b: [b.bead_r * ppp, b.blend * ppp, b.turn, b.glow],
+                            a: [b.mid * ppp, b.amp * ppp, b.width * ppp, b.n.max(1) as f32],
+                            b: [if b.square { 1.0 } else { 0.0 }, 0.0, b.turn, b.glow],
                         });
                     }
                     idx.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
@@ -310,9 +327,9 @@ fn callback(bounds: Rect, marks: Vec<Mark>) -> Shape {
 }
 
 /// Draw the viewed-node mark at this point in `painter`'s order.
-pub fn beads(painter: &egui::Painter, b: Beads) {
-    let e = b.reach();
-    painter.add(callback(Rect::from_center_size(b.c, Vec2::splat(e * 2.0)), vec![Mark::Beads(b)]));
+pub fn wave(painter: &egui::Painter, w: Wave) {
+    let e = w.reach();
+    painter.add(callback(Rect::from_center_size(w.c, Vec2::splat(e * 2.0)), vec![Mark::Wave(w)]));
 }
 
 /// Where an [`outline`] starts collecting: everything painted on this

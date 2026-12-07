@@ -11800,12 +11800,12 @@ impl NodeEditor {
                     c.gamma_multiply(0.8 * (1.0 - lit)),
                 );
             }
-            // Viewer marks: two rings with beads between them melting into
-            // both (`glowmark::beads`, an SDF), as bright as the screen
-            // allows: full-strength colour on SDR, past white on EDR. Slot
-            // A magenta, slot B cyan; the active slot is bright, the parked
-            // one dim. Nothing else in the graph is drawn this way, so it
-            // cannot be mistaken for the slow outline. On a multi-output node the halo
+            // Viewer marks: ONE line round the node, a sine circle for
+            // slot A (magenta) and a square-wave circle for slot B (cyan),
+            // so the slot reads off the shape as well as the colour
+            // (`glowmark::wave`, an SDF). As bright as the screen allows:
+            // full-strength colour on SDR, past white on EDR. The active
+            // slot is bright, the parked one dim. On a multi-output node the halo
             // rides the VIEWED NODULE, not the body — which string of a
             // harp (or band of a key) is on screen must be readable off
             // the graph, and it is the first thing to check when a view
@@ -11825,26 +11825,23 @@ impl NodeEditor {
                     (sp, tv_half.map_or(r, |h| h.length()) + 7.0)
                 }
             };
-            // About fifteen beads with a bead's width between each; fewer
-            // on a ring too small to hold them (a socket's).
-            let bead_mark = |at: Pos2, mid: f32, col: Color32, active: bool, turn: f32| {
-                let pi = std::f32::consts::PI;
-                let n = ((pi * mid / 3.2).round() as u32).clamp(8, 15);
-                let bead_r = pi * mid / (2.0 * n as f32);
+            let wave_mark = |at: Pos2, mid: f32, col: Color32, active: bool, square: bool| {
+                // About a wave per 9pt of circumference: a socket's small
+                // ring gets fewer, so it still reads as a wave.
+                let n = ((std::f32::consts::TAU * mid / 9.0).round() as u32).clamp(6, 14);
                 let a = if active { 1.0 } else { 0.35 };
                 let g = crate::glowmark::gain() * a;
-                crate::glowmark::beads(
+                crate::glowmark::wave(
                     &painter,
-                    crate::glowmark::Beads {
+                    crate::glowmark::Wave {
                         c: at,
                         mid,
-                        half_gap: bead_r * 0.95,
-                        width: (bead_r * 0.42).max(1.0),
-                        bead_r,
+                        amp: (mid * 0.07).clamp(1.2, 2.6),
+                        width: 1.8,
                         n,
-                        blend: bead_r * 0.7,
-                        turn,
-                        glow: if active { 0.45 } else { 0.0 },
+                        square,
+                        turn: 0.0,
+                        glow: if active { 0.35 } else { 0.0 },
                         color: [
                             col.r() as f32 / 255.0 * g,
                             col.g() as f32 / 255.0 * g,
@@ -11854,35 +11851,21 @@ impl NodeEditor {
                     },
                 );
             };
-            // The band's thickness at a given bead circle, so slot B can
-            // sit outside slot A when both view the same output.
-            let band = |mid: f32| {
-                let n = ((std::f32::consts::PI * mid / 3.2).round()).clamp(8.0, 15.0);
-                let bead_r = std::f32::consts::PI * mid / (2.0 * n);
-                bead_r * 2.0 + (bead_r * 0.42).max(1.0)
-            };
             let mut a_mid = None;
             if graph.view == Some(*id) {
                 let (at, rr) = halo_at(graph.view_out);
-                let mid = rr + 2.0;
-                bead_mark(at, mid, crate::glowmark::brightest(theme::port_out()), !graph.view_active_b, 0.0);
+                let mid = rr + 1.0;
+                wave_mark(at, mid, crate::glowmark::brightest(theme::port_out()), !graph.view_active_b, false);
                 a_mid = Some((graph.view_out, mid));
             }
             if graph.view_b == Some(*id) {
                 let (at, rr) = halo_at(graph.view_b_out);
                 let mid = match a_mid {
-                    // Outside A: A's half band, a gap, then roughly B's
-                    // own half band (B's is a touch wider at a larger mid).
-                    Some((o, m)) if o == graph.view_b_out => m + band(m) * 1.1 + 2.0,
-                    _ => rr + 2.0,
+                    // Outside A when both view the same output.
+                    Some((o, m)) if o == graph.view_b_out => m + (m * 0.07).clamp(1.2, 2.6) * 2.0 + 4.0,
+                    _ => rr + 1.0,
                 };
-                bead_mark(
-                    at,
-                    mid,
-                    crate::glowmark::brightest(theme::port_in()),
-                    graph.view_active_b,
-                    std::f32::consts::PI / 15.0,
-                );
+                wave_mark(at, mid, crate::glowmark::brightest(theme::port_in()), graph.view_active_b, true);
             }
             // Named by the expression being typed, or its highlighted
             // completion (`crate::chanexpr`).
