@@ -11826,9 +11826,9 @@ impl NodeEditor {
                 }
             };
             let wave_mark = |at: Pos2, mid: f32, col: Color32, active: bool, square: bool| {
-                // About a wave per 9pt of circumference: a socket's small
+                // About a wave per 27pt of circumference: a socket's small
                 // ring gets fewer, so it still reads as a wave.
-                let n = ((std::f32::consts::TAU * mid / 9.0).round() as u32).clamp(6, 14);
+                let n = ((std::f32::consts::TAU * mid / 27.0).round() as u32).clamp(2, 5);
                 let a = if active { 1.0 } else { 0.35 };
                 let g = crate::glowmark::gain() * a;
                 crate::glowmark::wave(
