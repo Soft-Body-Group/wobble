@@ -47,6 +47,8 @@ struct Compiled {
     /// Parallel to plan.particle_inputs: one pipeline per image input a
     /// Particles node reads.
     particle_input_pipelines: Vec<Vec<wgpu::ComputePipeline>>,
+    /// Parallel to plan.neon_inputs: one per Model picture.
+    neon_input_pipelines: Vec<Vec<wgpu::ComputePipeline>>,
     plan: GeneratedPlan,
 }
 
@@ -540,6 +542,15 @@ fn compile_plan(device: &wgpu::Device, plan: GeneratedPlan) -> (Option<Compiled>
                 .collect()
         })
         .collect();
+    let neon_input_pipelines: Vec<Vec<_>> = plan
+        .neon_inputs
+        .iter()
+        .map(|(n, ins)| {
+            ins.iter()
+                .map(|(k, sh)| make_fused_pipeline(device, &format!("neon-picture-{n}-{k}"), &sh.wgsl, sh.sources.len()))
+                .collect()
+        })
+        .collect();
     let main_pipeline =
         make_fused_pipeline(device, "fused-main", &plan.main.wgsl, plan.main.sources.len());
     #[cfg(not(target_arch = "wasm32"))]
@@ -564,7 +575,15 @@ fn compile_plan(device: &wgpu::Device, plan: GeneratedPlan) -> (Option<Compiled>
         return (None, total);
     }
     (
-        Some(Compiled { main_pipeline, blur_pipelines, aux_pipelines, shader_pipelines, particle_input_pipelines, plan }),
+        Some(Compiled {
+            main_pipeline,
+            blur_pipelines,
+            aux_pipelines,
+            shader_pipelines,
+            particle_input_pipelines,
+            neon_input_pipelines,
+            plan,
+        }),
         total,
     )
 }
@@ -580,7 +599,7 @@ fn web_validate(plan: &GeneratedPlan) -> Option<String> {
         srcs.push(&s.wgsl);
         srcs.extend(aux.iter().map(|a| a.wgsl.as_str()));
     }
-    for (_, ins) in &plan.particle_inputs {
+    for (_, ins) in plan.particle_inputs.iter().chain(&plan.neon_inputs) {
         srcs.extend(ins.iter().map(|(_, sh)| sh.wgsl.as_str()));
     }
     srcs.extend(plan.shaders.values().flat_map(|d| d.modules()));
@@ -1622,7 +1641,26 @@ impl Compositor {
             }
             let scene = p.scene(w, h);
             used.extend(scene.meshes.iter().map(|m| m.gen));
-            self.neon_raster.set(self.neon_layers.get_mut(id).unwrap(), scene);
+            let layer = self.neon_layers.get_mut(id).unwrap();
+            // The Models' pictures, each at the format of what feeds it.
+            let pictures = p.input_count() - crate::nodes::neon::PICTURE_PORTS;
+            let canvas = self.output.as_ref().map_or((w, h), |o| (o.width, o.height));
+            let sizes: Vec<(u32, u32)> = (0..pictures)
+                .map(|j| {
+                    graph
+                        .input_of(*id, crate::nodes::neon::PICTURE_PORTS + j)
+                        .and_then(|src| graph.format_of(src))
+                        .unwrap_or(canvas)
+                })
+                .collect();
+            self.neon_raster.ensure_inputs(&self.device, layer, &sizes);
+            self.neon_raster.set(layer, scene);
+            // A picture can change on any frame (a playing plate), and
+            // nothing cheap says when: a textured layer draws every time.
+            let rendered = self.current.and_then(|h| self.pipelines.get(&h)).is_some_and(|c| c.plan.neon_inputs.iter().any(|(n, _)| n == id));
+            if rendered {
+                layer.dirty = true;
+            }
         }
         let before = self.neon_layers.len();
         self.neon_layers.retain(|id, _| live.contains(id));
@@ -2847,6 +2885,28 @@ impl Compositor {
                     _ => None,
                 })
                 .collect();
+            // Their Models' pictures first: fused subtrees, each at its
+            // own format.
+            let compiled = &self.pipelines[&hash];
+            let mut runs: Vec<(&wgpu::ComputePipeline, wgpu::BindGroup, (u32, u32))> = Vec::new();
+            for ((id, ins), pls) in compiled.plan.neon_inputs.iter().zip(&compiled.neon_input_pipelines) {
+                let Some(layer) = self.neon_layers.get(id).filter(|l| l.dirty && used.contains(id)) else { continue };
+                for ((j, sh), pl) in ins.iter().zip(pls) {
+                    if let Some((view, size)) = self.neon_raster.input_target(layer, *j) {
+                        runs.push((pl, self.fused_bind_group(pl, &sh.sources, view), size));
+                    }
+                }
+            }
+            for (pl, bg, (w, h)) in &runs {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("neon-picture"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(pl);
+                pass.set_bind_group(0, bg, &[]);
+                pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
+            }
+            drop(runs);
             for (id, layer) in self.neon_layers.iter_mut() {
                 if layer.dirty && used.contains(id) {
                     self.neon_raster.encode(&self.device, &self.queue, encoder, layer);

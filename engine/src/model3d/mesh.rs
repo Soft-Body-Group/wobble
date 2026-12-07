@@ -23,6 +23,8 @@ pub struct Corner {
     pub color: [f32; 4],
     pub joints: [u16; 4],
     pub weights: [f32; 4],
+    /// `TEXCOORD_0`: where on the Model's picture this corner sits.
+    pub uv: [f32; 2],
 }
 
 /// One edge drawn as a line, as the GPU reads it.
@@ -78,6 +80,8 @@ pub struct Model {
     framed_at: Vec3,
     /// What was in the file and left out.
     pub notes: Vec<String>,
+    /// Some part carried UVs: a picture can be laid on.
+    pub has_uvs: bool,
 }
 
 impl PartialEq for Model {
@@ -122,6 +126,7 @@ impl Model {
                         color: part.colors[i as usize],
                         joints,
                         weights,
+                        uv: part.uvs.get(i as usize).copied().unwrap_or_default(),
                     }
                 }));
             }
@@ -180,6 +185,7 @@ impl Model {
             movers,
             framed_at,
             notes: Vec::new(),
+            has_uvs: parts.iter().any(|p| p.has_uvs),
         }
     }
 
@@ -273,6 +279,7 @@ fn crease_edges(positions: &[[f32; 3]], triangles: &[[u32; 3]], crease_deg: f32)
 #[doc(hidden)]
 pub fn cube_part(color: [f32; 4], picked: Option<Vec<([u32; 2], i32)>>) -> Part {
     let mut positions = Vec::new();
+    let mut uvs = Vec::new();
     let mut triangles = Vec::new();
     for axis in 0..3 {
         for side in [-1.0f32, 1.0] {
@@ -282,13 +289,14 @@ pub fn cube_part(color: [f32; 4], picked: Option<Vec<([u32; 2], i32)>>) -> Part 
             let base = positions.len() as u32;
             for (su, sv) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
                 positions.push((n + u * su + v * sv).to_array());
+                uvs.push([0.5 * (su + 1.0), 0.5 * (1.0 - sv)]);
             }
             triangles.push([base, base + 1, base + 2]);
             triangles.push([base, base + 2, base + 3]);
         }
     }
     let colors = vec![color; positions.len()];
-    Part { name: "cube".into(), positions, colors, triangles, picked, ..Default::default() }
+    Part { name: "cube".into(), positions, colors, uvs, has_uvs: true, triangles, picked, ..Default::default() }
 }
 
 #[cfg(test)]

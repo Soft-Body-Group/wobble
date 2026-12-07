@@ -6765,8 +6765,9 @@ impl NodeKind {
             NodeKind::Sphere(_) => SphereParams::INPUTS,
             NodeKind::Plasma(_) => PlasmaParams::INPUTS,
             NodeKind::Splat(_) => SplatParams::INPUTS,
-            NodeKind::Model3D(_) | NodeKind::Lamp3D(_) => 0,
-            NodeKind::NeonRender(_) => NeonRenderParams::INPUTS,
+            NodeKind::Model3D(_) => ModelParams::INPUTS,
+            NodeKind::Lamp3D(_) => 0,
+            NodeKind::NeonRender(p) => p.input_count(),
             NodeKind::Particles(_) => ParticlesParams::INPUTS,
             NodeKind::ParticleNode(n) => n.inputs().len(),
             NodeKind::GenAiStep(op) => op.ports().len(),
@@ -7437,6 +7438,8 @@ impl NodeKind {
                 (genai::InKind::Matte, _) => s("where to work: white is generated anew, black kept"),
             },
             NodeKind::Card3D(_) => s("the picture on the card"),
+            NodeKind::Model3D(_) => s("a picture laid on through the model's UVs, drawn as it is: \
+                                      no light, no shading, only its own colour"),
             NodeKind::Splat(_) => s("the Camera to look through (a CameraTrack's, a file's, Blender's); \
                                     unwired, the default Camera"),
             NodeKind::Starfield(_) => s("a Camera to look through (a CameraTrack's, a file's, Blender's): \
@@ -7769,9 +7772,12 @@ impl NodeKind {
                 if input == crate::nodes::render3d::CAMERA_PORT { "camera" } else { "scene" }
             }
             NodeKind::Starfield(_) => "camera",
-            NodeKind::NeonRender(_) => {
-                if input == crate::nodes::neon::CAMERA_PORT { "camera" } else { "scene" }
-            }
+            NodeKind::NeonRender(_) => match input {
+                crate::nodes::neon::CAMERA_PORT => "camera",
+                crate::nodes::neon::SCENE_PORT => "scene",
+                _ => "picture",
+            },
+            NodeKind::Model3D(_) => "texture",
             NodeKind::Splat(_) => "camera",
             NodeKind::Godrays(_) if input == crate::nodes::godrays::SOURCE_INPUT => "source",
             NodeKind::EdgeExtend(_) if input == crate::nodes::edgeextend::MATTE_INPUT => {
@@ -7928,7 +7934,7 @@ impl NodeKind {
             // A Roto's camera, the same (`crate::roto`).
             NodeKind::Spline(_) if input == 1 => return PortKind::Scene,
             // A Splat's camera, the same.
-            NodeKind::NeonRender(_) => return PortKind::Scene,
+            NodeKind::NeonRender(_) if input < crate::nodes::neon::PICTURE_PORTS => return PortKind::Scene,
             NodeKind::Splat(_) => return PortKind::Scene,
             _ => {}
         }

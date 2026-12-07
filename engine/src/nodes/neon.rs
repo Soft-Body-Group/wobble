@@ -17,6 +17,13 @@
 //!
 //! **Depth is a second lowered node** (`depth_of`), drawn only when used.
 //!
+//! **A Model's image input is laid on through its UVs**, straight emissive:
+//! the picture as it is, no light or shading. [`lower`] wires each such
+//! picture to a port of the Neon Render past its two (2, 3, …, the Render3D
+//! precedent), so its subtree is in the comp, decoded and keyed like any
+//! input; the compositor renders it (fused subtrees only, like a Particles
+//! input) into the layer before the draw.
+//!
 //! **Lights are in the camera's frame** unless `world_lights`: a studio
 //! light stays at the top left of the picture however the camera turns.
 //! Each model's own studio light and the eye its glint is seen from stand a
@@ -41,6 +48,10 @@ pub const RENDER_PREFIX: &str = "neon.";
 /// Neon Render's ports.
 pub const CAMERA_PORT: usize = 0;
 pub const SCENE_PORT: usize = 1;
+/// Once lowered, the Models' pictures from here on.
+pub const PICTURE_PORTS: usize = 2;
+/// A Model's port: the picture laid on through its UVs.
+pub const PICTURE_INPUT: usize = 0;
 
 /// Shutter samples.
 pub const MAX_SAMPLES: usize = 64;
@@ -302,6 +313,9 @@ pub struct Lowered {
     pub cams: Vec<CameraParams>,
     /// A model and its poses.
     pub models: Vec<(Arc<Model>, Vec<ModelParams>)>,
+    /// Parallel to `models`: which picture (port `PICTURE_PORTS + j`) it is
+    /// filled with.
+    pub pictures: Vec<Option<usize>>,
     pub lamps: Vec<Vec<LampParams>>,
     /// Which nodes these are, for `topo_tag`.
     pub ids: Vec<NodeId>,
@@ -470,6 +484,9 @@ impl ModelParams {
             }
             None => String::new(),
         };
+        if m.as_ref().is_some_and(|m| !m.has_uvs) {
+            s += "; no UVs, so a picture on the image input lays on as one colour";
+        }
         for n in m.iter().flat_map(|m| m.notes.iter()).take(3) {
             s += "; ";
             s += n;
@@ -566,8 +583,11 @@ impl NeonRenderParams {
                 let [kr, kg, kb] = p.look.studio_color.map(|c| c * p.look.studio_light);
                 let flags = p.look.vertex_colors as u32 + 2 * p.look.palette_lines as u32;
                 let at = |v: Vec3, w: f32| v.extend(w).to_array();
+                let texture = l.pictures.get(k).copied().flatten();
+                let flags = flags + 4 * texture.is_some() as u32;
                 draws.push(Draw {
                     mesh: k,
+                    texture,
                     outline: p.look.outline > 0.0,
                     line: p.look.line > 0.0,
                     u: PlacedU {
@@ -597,6 +617,8 @@ impl NeonRenderParams {
             // Each sample a different place inside the pixel.
             let (jx, jy) = if n > 1 { (halton(i + 1, 2) - 0.5, halton(i + 1, 3) - 0.5) } else { (0.0, 0.0) };
             let [ar, ag, ab] = self.ambient;
+            let fw = glam::Mat3::from_cols_array_2d(&self.to_working).transpose().inverse();
+            let fw = std::array::from_fn(|r| fw.row(r).extend(0.0).to_array());
             s.samples.push((
                 FrameU {
                     lens: [2.0 * f_px / wf, 2.0 * f_px / hf, near, self.ortho as u32 as f32],
@@ -609,6 +631,7 @@ impl NeonRenderParams {
                     left_dir: lit(&self.left),
                     right: self.right.rgb(),
                     right_dir: lit(&self.right),
+                    from_working: fw,
                 },
                 draws,
             ));
@@ -670,6 +693,7 @@ pub fn lower(g: &mut Graph, at: &dyn Fn(NodeId, f32) -> Option<NodeKind>) {
             .collect();
         let scene = g.input_of(id, SCENE_PORT).map(|s| scene_of(g, s)).unwrap_or_default();
         let (mut models, mut lamps) = (Vec::new(), Vec::new());
+        let (mut pictures, mut images) = (Vec::new(), Vec::new());
         for n in &scene {
             match g.nodes.get(n) {
                 Some(NodeKind::Model3D(p)) => {
@@ -683,6 +707,9 @@ pub fn lower(g: &mut Graph, at: &dyn Fn(NodeId, f32) -> Option<NodeKind>) {
                         .collect();
                     if poses.len() == times.len() {
                         models.push((m, poses));
+                        let img = g.input_port(*n, PICTURE_INPUT);
+                        pictures.push(img.map(|_| images.len()));
+                        images.extend(img);
                     }
                 }
                 Some(NodeKind::Lamp3D(_)) => {
@@ -704,6 +731,9 @@ pub fn lower(g: &mut Graph, at: &dyn Fn(NodeId, f32) -> Option<NodeKind>) {
             g.edges.remove(&(id, port));
             g.edge_out.remove(&(id, port));
         }
+        for (j, (src, out)) in images.iter().enumerate() {
+            g.connect_out(id, PICTURE_PORTS + j, *src, *out);
+        }
         let depth_users: Vec<(NodeId, usize)> = g
             .edges
             .iter()
@@ -713,7 +743,7 @@ pub fn lower(g: &mut Graph, at: &dyn Fn(NodeId, f32) -> Option<NodeKind>) {
         let viewed = g.view == Some(id) && g.view_out == 1;
         let depth_used = viewed || !depth_users.is_empty();
         let ids: Vec<NodeId> = cam.into_iter().chain(scene).collect();
-        let lowered = Arc::new(Lowered { cams, models, lamps, ids, depth_used });
+        let lowered = Arc::new(Lowered { cams, models, pictures, lamps, ids, depth_used });
         let Some(NodeKind::NeonRender(p)) = g.nodes.get_mut(&id) else { continue };
         p.lowered = Some(lowered);
         p.to_working = to_working;
@@ -740,10 +770,10 @@ pub fn lower(g: &mut Graph, at: &dyn Fn(NodeId, f32) -> Option<NodeKind>) {
 }
 
 macro_rules! orphan_def {
-    ($t:ty, $name:expr, $tag:expr) => {
+    ($t:ty, $name:expr, $tag:expr, $inputs:expr) => {
         impl NodeDef for $t {
             const NAME: &'static str = $name;
-            const INPUTS: usize = 0;
+            const INPUTS: usize = $inputs;
             const MASK_INPUT: Option<usize> = None;
             const VEC4_SLOTS: usize = 0;
             fn topo_tag(&self) -> u64 {
@@ -757,8 +787,19 @@ macro_rules! orphan_def {
     };
 }
 
-orphan_def!(ModelParams, "Model", 0x3D_30);
-orphan_def!(LampParams, "Lamp", 0x3D_1A);
+// A Model's one input is its picture (wired to the Neon Render by `lower`).
+orphan_def!(ModelParams, "Model", 0x3D_30, 1);
+orphan_def!(LampParams, "Lamp", 0x3D_1A, 0);
+
+impl NeonRenderParams {
+    /// The camera and the scene; lowered, the Models' pictures after them.
+    pub fn input_count(&self) -> usize {
+        match &self.lowered {
+            Some(l) => PICTURE_PORTS + l.pictures.iter().flatten().count(),
+            None => Self::INPUTS,
+        }
+    }
+}
 
 impl NodeDef for NeonRenderParams {
     const NAME: &'static str = "Neon Render";
@@ -770,7 +811,9 @@ impl NodeDef for NeonRenderParams {
 
     fn topo_tag(&self) -> u64 {
         let ids: &[NodeId] = self.lowered.as_ref().map_or(&[], |l| &l.ids);
-        let h = crate::diskcache::content_hash(&[bytemuck::cast_slice(ids)]);
+        let pics: Vec<u32> =
+            self.lowered.as_ref().map_or(Vec::new(), |l| l.pictures.iter().map(|p| p.map_or(u32::MAX, |p| p as u32)).collect());
+        let h = crate::diskcache::content_hash(&[bytemuck::cast_slice(ids), bytemuck::cast_slice(&pics)]);
         0x4E_0E00 ^ h ^ (self.depth_of.is_some() as u64)
     }
 

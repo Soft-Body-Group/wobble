@@ -8,6 +8,10 @@
 //! only past the fill: the outline) and **lines** (a screen-space quad per
 //! edge, pulled just in front). Fills, then hulls, then lines, across the
 //! whole scene, so a line's soft edge lies over whatever is behind it.
+//! A Model with a picture on its image input fills with that picture
+//! instead, laid on through its UVs and drawn as it is (straight emissive:
+//! no light, no glint, no mirror). The compositor renders the picture's
+//! subtree into the layer's [`NeonLayer::input_target`] first.
 //! Samples are averaged, then **bloom**: what is over the threshold is
 //! halved again and again, and the halves added back up (6 levels, so the
 //! widest glow is a share of the frame and a proxy looks the same).
@@ -46,6 +50,9 @@ pub struct FrameU {
     pub left_dir: [f32; 4],
     pub right: [f32; 4],
     pub right_dir: [f32; 4],
+    /// Working primaries → Rec.709, rows: the layer is Rec.709 (`neon_px`
+    /// takes it back), and a Model's picture comes in working.
+    pub from_working: [[f32; 4]; 3],
 }
 
 /// One model in one sample; `struct Placed`.
@@ -56,7 +63,7 @@ pub struct PlacedU {
     pub mv: [[f32; 4]; 4],
     /// Face colour; shininess.
     pub fill: [f32; 4],
-    /// Tint; flags: 1 vertex colours, 2 palette lines.
+    /// Tint; flags: 1 vertex colours, 2 palette lines, 4 the picture.
     pub tint: [f32; 4],
     /// Outline px, line px, brightness, glint.
     pub widths: [f32; 4],
@@ -86,6 +93,9 @@ pub struct Draw {
     pub mesh: usize,
     pub outline: bool,
     pub line: bool,
+    /// Into the layer's pictures ([`NeonLayer::input_target`]): the fill is
+    /// that picture, through the UVs.
+    pub texture: Option<usize>,
     pub u: PlacedU,
 }
 
@@ -111,6 +121,7 @@ impl Scene {
             for d in ds {
                 bytes.extend_from_slice(bytemuck::bytes_of(&d.u));
                 bytes.extend_from_slice(&(d.mesh as u32).to_le_bytes());
+                bytes.extend_from_slice(&d.texture.map_or(u32::MAX, |t| t as u32).to_le_bytes());
             }
         }
         crate::diskcache::content_hash(&[
@@ -129,6 +140,7 @@ pub const DRAW_WGSL: &str = r#"
 struct Frame {
     lens: vec4f, img: vec4f, scale: vec4f, ambient: vec4f,
     key: vec4f, key_dir: vec4f, left: vec4f, left_dir: vec4f, right: vec4f, right_dir: vec4f,
+    fw0: vec4f, fw1: vec4f, fw2: vec4f,
 }
 struct Placed {
     mv: mat4x4f,
@@ -142,6 +154,9 @@ struct Palette { c: array<vec4f, 8> }
 @group(0) @binding(2) var<storage, read> bones: array<mat4x4f>;
 @group(0) @binding(3) var<storage, read> reflected: array<Reflected>;
 @group(0) @binding(4) var<uniform> palette: Palette;
+// A Model's picture (the fill pipeline only).
+@group(1) @binding(0) var pic_samp: sampler;
+@group(1) @binding(1) var pic: texture_2d<f32>;
 
 // A lamp's reflection: the faces whose reflection points within this angle
 // of it (radians) light up, with this share of its brightness, at most the
@@ -197,6 +212,7 @@ struct Corner {
     @location(3) color: vec4f,
     @location(4) joints: vec4u,
     @location(5) weights: vec4f,
+    @location(6) uv: vec2f,
 }
 
 // ---- fill ----
@@ -208,6 +224,7 @@ struct FillOut {
     @location(2) view: vec3f,
     // What the face mirrors: one colour for the whole face.
     @location(3) @interpolate(flat) shine: vec3f,
+    @location(4) uv: vec2f,
 }
 
 @vertex
@@ -219,6 +236,7 @@ fn vs_fill(c: Corner) -> FillOut {
     o.normal = turn(m, c.normal);
     o.glow = glow(c.color);
     o.shine = shine(o.normal, o.view);
+    o.uv = c.uv;
     return o;
 }
 
@@ -245,6 +263,13 @@ fn around(n: vec3f, at: vec3f) -> vec3f {
 
 @fragment
 fn fs_fill(in: FillOut) -> @location(0) vec4f {
+    // Sampled whatever the flag, so the sample stays in uniform control flow.
+    let p = textureSample(pic, pic_samp, in.uv).rgb;
+    if (flag(4u)) {
+        // Straight emissive: the picture as it is, back to the layer's
+        // Rec.709.
+        return vec4f(dot(F.fw0.xyz, p), dot(F.fw1.xyz, p), dot(F.fw2.xyz, p), 1.0);
+    }
     let n = normalize(in.normal);
     let to_light = normalize(D.lamp.xyz - in.view);
     let to_eye = normalize(D.eye.xyz - in.view);
@@ -496,7 +521,12 @@ pub struct NeonRaster {
     last: wgpu::RenderPipeline,
     draw_l: wgpu::BindGroupLayout,
     post_l: wgpu::BindGroupLayout,
+    pic_l: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    /// Pictures repeat past 0..1, as UVs expect.
+    pic_sampler: wgpu::Sampler,
+    /// What an untextured fill binds: one black texel.
+    no_pic: wgpu::BindGroup,
     align: u64,
     meshes: HashMap<u64, GpuMesh>,
 }
@@ -541,6 +571,15 @@ pub struct NeonLayer {
     bufs: Option<Bufs>,
     targets: Option<Targets>,
     depth_z: Option<wgpu::TextureView>,
+    /// The Models' pictures, as `Draw::texture` counts them.
+    pics: Vec<Pic>,
+}
+
+/// One Model's picture: rendered into by the compositor, sampled by the fill.
+struct Pic {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    bind: wgpu::BindGroup,
 }
 
 fn buffer(device: &wgpu::Device, label: &str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
@@ -570,8 +609,32 @@ fn texture(device: &wgpu::Device, label: &str, w: u32, h: u32, samples: u32, for
     })
 }
 
-const CORNER_ATTR: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
-    0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x4, 4 => Uint16x4, 5 => Float32x4
+fn pic_texture(device: &wgpu::Device, w: u32, h: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("neon-picture"),
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba16Float,
+        usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    })
+}
+
+fn pic_bind(device: &wgpu::Device, l: &wgpu::BindGroupLayout, s: &wgpu::Sampler, v: &wgpu::TextureView) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("neon-picture"),
+        layout: l,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Sampler(s) },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(v) },
+        ],
+    })
+}
+
+const CORNER_ATTR: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
+    0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x4, 4 => Uint16x4, 5 => Float32x4, 6 => Float32x2
 ];
 const LINE_ATTR: [wgpu::VertexAttribute; 9] = wgpu::vertex_attr_array![
     0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x4,
@@ -630,7 +693,19 @@ impl NeonRaster {
                 source: wgpu::ShaderSource::Wgsl(src.into()),
             })
         };
+        let pic_l = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("neon-picture"),
+            entries: &[
+                entry(0, S::FRAGMENT, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+                entry(1, S::FRAGMENT, tex),
+            ],
+        });
         let (draw_pl, post_pl) = (layout("neon-draw", &draw_l), layout("neon-post", &post_l));
+        let fill_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("neon-fill"),
+            bind_group_layouts: &[Some(&draw_l), Some(&pic_l)],
+            immediate_size: 0,
+        });
         let (draw_m, post_m) = (module("neon-draw", DRAW_WGSL), module("neon-post", POST_WGSL));
         let corner = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<Corner>() as u64,
@@ -654,7 +729,7 @@ impl NeonRaster {
         let draw = |s: Spec| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(s.fs),
-                layout: Some(&draw_pl),
+                layout: Some(if s.vs == "vs_fill" { &fill_pl } else { &draw_pl }),
                 vertex: wgpu::VertexState {
                     module: &draw_m,
                     entry_point: Some(s.vs),
@@ -744,6 +819,16 @@ impl NeonRaster {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        let pic_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("neon-picture"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let black = pic_texture(device, 1, 1);
+        let no_pic = pic_bind(device, &pic_l, &pic_sampler, &black.create_view(&Default::default()));
         Self {
             fill,
             hull,
@@ -756,7 +841,10 @@ impl NeonRaster {
             last: post("fs_final", false),
             draw_l,
             post_l,
+            pic_l,
             sampler,
+            pic_sampler,
+            no_pic,
             align: device.limits().min_uniform_buffer_offset_alignment as u64,
             meshes: HashMap::new(),
         }
@@ -779,7 +867,34 @@ impl NeonRaster {
             bufs: None,
             targets: None,
             depth_z: None,
+            pics: Vec::new(),
         }
+    }
+
+    /// One picture per textured Model, each at its size (the format of what
+    /// feeds it); the compositor renders into them before the draw.
+    pub fn ensure_inputs(&self, device: &wgpu::Device, layer: &mut NeonLayer, sizes: &[(u32, u32)]) {
+        layer.pics.truncate(sizes.len());
+        for (j, &(w, h)) in sizes.iter().enumerate() {
+            let (w, h) = (w.max(1), h.max(1));
+            if layer.pics.get(j).is_some_and(|p| p.texture.width() == w && p.texture.height() == h) {
+                continue;
+            }
+            let texture = pic_texture(device, w, h);
+            let view = texture.create_view(&Default::default());
+            let bind = pic_bind(device, &self.pic_l, &self.pic_sampler, &view);
+            let pic = Pic { texture, view, bind };
+            if j < layer.pics.len() {
+                layer.pics[j] = pic;
+            } else {
+                layer.pics.push(pic);
+            }
+        }
+    }
+
+    /// Where the compositor renders Model picture `j`, and its size.
+    pub fn input_target<'a>(&self, layer: &'a NeonLayer, j: usize) -> Option<(&'a wgpu::TextureView, (u32, u32))> {
+        layer.pics.get(j).map(|p| (&p.view, (p.texture.width(), p.texture.height())))
     }
 
     /// Hand the layer its scene; dirty when anything in it changed.
@@ -975,6 +1090,10 @@ impl NeonRaster {
                         }
                         _ => {
                             pass.set_bind_group(0, &b.bind, &offs);
+                            if k == 0 {
+                                let pic = d.texture.and_then(|t| layer.pics.get(t)).map_or(&self.no_pic, |p| &p.bind);
+                                pass.set_bind_group(1, pic, &[]);
+                            }
                             pass.set_vertex_buffer(0, m.corners.slice(..));
                             pass.draw(0..m.corner_count, 0..1);
                         }
@@ -1043,9 +1162,9 @@ mod tests {
 
     #[test]
     fn the_uniforms_are_the_size_the_shader_says() {
-        assert_eq!(std::mem::size_of::<FrameU>(), 160);
+        assert_eq!(std::mem::size_of::<FrameU>(), 208);
         assert_eq!(std::mem::size_of::<PlacedU>(), 192);
-        assert_eq!(std::mem::size_of::<Corner>(), 76);
+        assert_eq!(std::mem::size_of::<Corner>(), 84);
         assert_eq!(std::mem::size_of::<Line>(), 108);
     }
 }

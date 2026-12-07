@@ -213,6 +213,16 @@ pub struct GeneratedPlan {
     /// another particle layer) is left out and reads black, and the panel
     /// says to put a Bake before it (`particle_input_blocked`).
     pub particle_inputs: Vec<(NodeId, Vec<(usize, GeneratedShader)>)>,
+    /// Each Neon Render's Model pictures (`nodes::neon::PICTURE_PORTS`
+    /// on), the same way: (node, [(picture, shader)]), rendered into its
+    /// layer before it draws; fused subtrees only (`neon_input_blocked`).
+    pub neon_inputs: Vec<(NodeId, Vec<(usize, GeneratedShader)>)>,
+}
+
+/// A Model's picture is rendered before the stages and the other layers,
+/// so it can read none of them.
+pub fn neon_input_blocked(sh: &GeneratedShader) -> bool {
+    particle_input_blocked(sh) || sh.sources.iter().any(|s| matches!(s, SourceBinding::Neon(..)))
 }
 
 /// A Particles input's subtree can be rendered before the stages run only
@@ -745,7 +755,25 @@ pub fn generate(graph: &Graph) -> GeneratedPlan {
             (!ins.is_empty()).then_some((*id, ins))
         })
         .collect();
-    GeneratedPlan { layout, blurs, main, paints, shaders, stage_nodes, stage_wired, particle_inputs }
+    let neon_inputs = order
+        .iter()
+        .filter(|id| !graph.disabled.contains(id))
+        .filter_map(|id| {
+            let NodeKind::NeonRender(p) = graph.nodes.get(id)? else { return None };
+            if p.depth_of.is_some() {
+                return None;
+            }
+            let ins: Vec<(usize, GeneratedShader)> = (crate::nodes::neon::PICTURE_PORTS..p.input_count())
+                .filter_map(|port| {
+                    let src = graph.input_of(*id, port)?;
+                    let sh = gen_shader(graph, &layout, Some(src), TIME_KEY_ROOT, None);
+                    (!neon_input_blocked(&sh)).then_some((port - crate::nodes::neon::PICTURE_PORTS, sh))
+                })
+                .collect();
+            (!ins.is_empty()).then_some((*id, ins))
+        })
+        .collect();
+    GeneratedPlan { layout, blurs, main, paints, shaders, stage_nodes, stage_wired, particle_inputs, neon_inputs }
 }
 
 /// Is this LoopOut a compilable loop? The paired LoopIn must exist and be

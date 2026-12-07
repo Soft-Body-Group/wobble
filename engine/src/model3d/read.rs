@@ -2,8 +2,9 @@
 //! node, and the rig.
 //!
 //! Read: triangle primitives, positions, `COLOR_0` (else the material's
-//! base colour), indices, skins, animation clips, the Blender-picked edges
-//! (see the module above). Not: textures, morph targets, compressed
+//! base colour), `TEXCOORD_0` (the picture on a Model's image input is laid
+//! on through it), indices, skins, animation clips, the Blender-picked edges
+//! (see the module above). Not: the file's own textures, morph targets, compressed
 //! meshes (Draco, meshopt), embedded cameras (`scene3d::import` reads
 //! those).
 
@@ -27,6 +28,11 @@ pub struct Part {
     pub weights: Vec<[f32; 4]>,
     /// Linear rgba per vertex.
     pub colors: Vec<[f32; 4]>,
+    /// Per vertex: `TEXCOORD_0`, glTF's way up (v = 0 the top of the
+    /// picture). Zero where the file has none.
+    pub uvs: Vec<[f32; 2]>,
+    /// Whether any primitive carried `TEXCOORD_0`.
+    pub has_uvs: bool,
     /// Counter-clockwise seen from outside.
     pub triangles: Vec<[u32; 3]>,
     /// Edges picked to draw (indices into `positions`), each with its
@@ -161,6 +167,14 @@ fn read_part(
             None => part.colors.extend(std::iter::repeat_n(material, count)),
         }
         part.colors.resize(part.positions.len(), material);
+        match reader.read_tex_coords(0) {
+            Some(uvs) => {
+                part.uvs.extend(uvs.into_f32());
+                part.has_uvs = true;
+            }
+            None => part.uvs.extend(std::iter::repeat_n([0.0; 2], count)),
+        }
+        part.uvs.resize(part.positions.len(), [0.0; 2]);
         let ids = prim
             .get(&Semantic::Extras("VERT_INDEX".into()))
             .filter(|a| a.size() == 4)

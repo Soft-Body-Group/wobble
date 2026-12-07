@@ -231,6 +231,7 @@ pub fn model_panel(
             r.slider("mirror depth", &mut l.mirror_depth, 0.0, 10.0, "mirror depth");
             r.slider("mirror lean", &mut l.mirror_lean, -180.0, 180.0, "mirror lean");
             r.ui.weak("reflections mirror lamps, and models whose own are 0");
+            r.ui.weak("a picture wired into the Model's input fills the faces instead, through the UVs, as it is: no light or shading");
         }
         _ => {
             // A model picked HERE is fitted to the default camera; one that
