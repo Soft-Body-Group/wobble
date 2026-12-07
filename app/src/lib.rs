@@ -51,6 +51,7 @@ mod geofluidui;
 mod exprs;
 mod chanexpr;
 mod widgets;
+mod limithint;
 mod editor;
 mod ortho;
 #[cfg(test)]
@@ -447,6 +448,13 @@ struct Prefs {
     /// seen.
     #[serde(default)]
     seen_publish_hint: Option<bool>,
+    /// How many times a slider has been dragged hard against an end of
+    /// its range, and whether the "you can change the range" note that
+    /// answers it was turned off (`limithint`).
+    #[serde(default)]
+    slider_hint_count: Option<u32>,
+    #[serde(default)]
+    slider_hint_off: Option<bool>,
     /// The newer build the launch popup was last answered for, so it
     /// Open the scripting API (127.0.0.1, `api::DEFAULT_PORT`) on a plain
     /// launch, so a Finder-launched build can be driven and debugged.
@@ -6419,6 +6427,11 @@ fn build_gfx_with(window: Arc<Window>, ctx: GpuContext, opts: &Options) -> anyho
         NO_SAVE_PREFS.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     let mut prefs = if opts.any_test() || opts.first_run { Prefs::default() } else { load_prefs() };
+    // Suites never see the slider-range note: it would sit over controls.
+    limithint::init(
+        prefs.slider_hint_count.unwrap_or(0),
+        prefs.slider_hint_off.unwrap_or(false) || opts.any_test(),
+    );
     let brush_presets = prefs.brush_presets.clone().unwrap_or_else(brushes::builtins);
     let rec_opts = prefs.recorder.clone().unwrap_or_default();
     let mem_kind = memprofile::resolve(
@@ -14701,6 +14714,12 @@ impl Gfx {
         // queued last pass, publish which rows are expressions (`chanexpr`).
         let t = self.eval_tick();
         chanexpr::frame(&ctx, &mut self.egraph, t);
+        // The slider-range note counted a push or was turned off.
+        if let Some((n, off)) = limithint::take_dirty() {
+            self.prefs.slider_hint_count = Some(n);
+            self.prefs.slider_hint_off = Some(off);
+            save_prefs(&self.prefs);
+        }
         // New Freeze / Frame Fix nodes start on the frame on screen, new
         // Particles on the comp's first frame.
         editor::note_playhead(t);

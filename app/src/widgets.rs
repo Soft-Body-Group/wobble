@@ -1327,6 +1327,7 @@ fn pair_core(
         if over || r.dragging {
             claim_sens(ui.ctx());
         }
+        crate::limithint::rail(ui, r.track.rect, r.dragging, &v, (lo, hi));
         range_edit(ui, cx.node, label, (r.track.rect, r.track.hovered()), (lo, hi));
     });
     end_row(ui, bg, row.response.rect, cx, label, &chans);
@@ -1542,6 +1543,7 @@ fn slider_body(
     if over || fine.is_some() {
         claim_sens(ui.ctx());
     }
+    crate::limithint::rail(ui, rail, r.dragged(), &[shown, *v], (lo, hi));
     range_edit(ui, cx.node, label, (r.rect, r.hovered()), (lo, hi));
     (out, rail)
 }
@@ -1903,6 +1905,7 @@ pub fn rgb_row(
         );
         let (dragging, track) = lanes.inner;
         if driven.is_none() {
+            crate::limithint::rail(ui, track, dragging, &v[..], (lo, hi));
             range_edit(ui, cx.node, label, (track, ui.rect_contains_pointer(track)), (lo, hi));
         }
         // z/x/c/v are drag-rate keys on the lanes too: claim them while the
