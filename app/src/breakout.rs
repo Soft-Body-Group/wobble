@@ -36,11 +36,11 @@ pub const END_EXT: f32 = 34.0;
 /// harp's pitch is its own param.
 pub const BAR_PITCH: f32 = 40.0;
 
-/// A merge drawn as a harp bar — Extract, Layer, a GenAI Pipeline: one wide slab with its
+/// A merge drawn as a harp bar — Extract, Layer, a GenAI Pipeline, and any
+/// node with more than [`BAR_ABOVE`] main inputs: one wide slab with its
 /// inputs pitched across the top like strings, its outputs hanging below,
-/// and at most one bookend input on the left porch. Only for kinds whose
-/// input count GROWS: a Blend is two inputs and a matte for good, and
-/// reads better as an ordinary node (per user).
+/// and at most one bookend input on the left porch. A Blend (two inputs
+/// and a matte) reads better as an ordinary node (per user).
 struct Bar {
     /// Input indices along the top, left to right.
     top: Vec<usize>,
@@ -71,8 +71,37 @@ fn bar(kind: &NodeKind) -> Option<Bar> {
             let top = side(genai::InKind::Image).chain(side(genai::InKind::Matte)).collect();
             Bar { top, bottom: 1, porch: None }
         }
+        // Any other node with more than `BAR_ABOVE` main inputs reads as a
+        // bar too: its pictures across the top in input order, then its
+        // side mattes (mask, modulate) at the right end — on a slab that
+        // wide a side socket would sit under the body.
+        k if crowded(k) => {
+            let n = k.input_count();
+            let top = (0..n).filter(|&i| !k.is_side_input(i)).chain((0..n).filter(|&i| k.is_side_input(i))).collect();
+            Bar { top, bottom: k.output_count().clamp(1, crate::editor::MAX_OUTPUTS), porch: None }
+        }
         _ => return None,
     })
+}
+
+/// More main inputs than this and a node wears a bar by default. Side
+/// inputs (a mask, a modulate matte) don't count.
+pub const BAR_ABOVE: usize = 3;
+
+/// Does a kind with no bar of its own wear one for its input count? Not
+/// the kinds with a many-input shape of their own: the harp pair, the
+/// multi-input bars, the inner graphs' big-dot nodes, a Switch (its lever
+/// points at splayed studs), a Dot.
+fn crowded(kind: &NodeKind) -> bool {
+    if matches!(
+        kind,
+        NodeKind::Breakout(_) | NodeKind::Recombine(_) | NodeKind::Switch(_) | NodeKind::Dot { .. }
+    ) || crate::editor::multi_input(kind)
+        || crate::editor::big_dot(kind)
+    {
+        return false;
+    }
+    (0..kind.input_count()).filter(|&i| !kind.is_side_input(i)).count() > BAR_ABOVE
 }
 
 /// Is this kind drawn as a merge bar (not a harp half)?
