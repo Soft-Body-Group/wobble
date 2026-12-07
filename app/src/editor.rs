@@ -28,10 +28,11 @@ const SOCKET_R: f32 = 5.0;
 
 /// BORING MODE (`Prefs::graph_boring`): every node but the bars wears one
 /// plain pill (the Layer bar's height, narrower), a Load is a 4:3 card
-/// showing its frame, sockets sit on the edge rather than on stalks, and
-/// noodles are straight lines. One app-wide switch, set per frame from
-/// prefs, because the socket and wire geometry it changes is computed in
-/// free functions all over this file.
+/// showing its frame, and sockets sit on the edge rather than on stalks.
+/// One app-wide switch, set per frame from prefs, because the socket
+/// geometry it changes is computed in free functions all over this file.
+/// The noodles are their own choice (`NoodleStyle`): boring nodes take
+/// bendy, straight or elbow noodles like any others.
 const BORING_HALF: Vec2 = Vec2::new(29.9, 13.0);
 /// A boring Load's card: 4:3, as wide as the pill.
 const BORING_READ_HALF: Vec2 = Vec2::new(29.9, 22.425);
@@ -85,6 +86,51 @@ pub fn set_boring(on: bool) {
 
 pub fn boring() -> bool {
     BORING.with(|b| b.get())
+}
+
+/// How the graph draws its noodles (`Prefs::graph_noodles`), independent
+/// of boring mode: curves, one straight segment, or right-angle runs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NoodleStyle {
+    #[default]
+    Bendy,
+    Straight,
+    Elbow,
+}
+
+impl NoodleStyle {
+    pub const ALL: [NoodleStyle; 3] = [NoodleStyle::Bendy, NoodleStyle::Straight, NoodleStyle::Elbow];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            NoodleStyle::Bendy => "bendy",
+            NoodleStyle::Straight => "straight",
+            NoodleStyle::Elbow => "elbow",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            NoodleStyle::Bendy => "noodles as curves",
+            NoodleStyle::Straight => "noodles as one straight line, socket to socket",
+            NoodleStyle::Elbow => "noodles as straight runs with rounded corners, never diagonal — dots become the corners",
+        }
+    }
+}
+
+// Straight noodles: like BORING, one switch read by the free wire-path
+// functions (the elbow style is `NodeEditor::ortho_wires`).
+thread_local! {
+    static STRAIGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub fn set_straight_wires(on: bool) {
+    STRAIGHT.with(|b| b.set(on));
+}
+
+fn straight_wires() -> bool {
+    STRAIGHT.with(|b| b.get())
 }
 
 /// How far a stalk reaches past the body: none in boring mode.
@@ -4747,7 +4793,7 @@ fn wire_path(
     side: Option<f32>,
     ortho: bool,
 ) -> WirePath {
-    if boring() {
+    if straight_wires() {
         return WirePath::Ortho(vec![from, to]);
     }
     if !ortho {
@@ -4829,7 +4875,7 @@ fn set_ortho_lanes(routes: std::collections::HashMap<LaneKey, Vec<Pos2>>) {
 
 /// A wire with no dot at either end: the one being dragged or held.
 fn plain_wire_path(from: Pos2, to: Pos2, zoom: f32, ortho: bool) -> WirePath {
-    if boring() {
+    if straight_wires() {
         return WirePath::Ortho(vec![from, to]);
     }
     if ortho {
@@ -4842,7 +4888,7 @@ fn plain_wire_path(from: Pos2, to: Pos2, zoom: f32, ortho: bool) -> WirePath {
 /// An expression cable: it runs SIDEWAYS, leaving along `sign` x and
 /// arriving the same way (positive: left to right).
 fn cable_path(from: Pos2, to: Pos2, zoom: f32, sign: f32, ortho: bool) -> WirePath {
-    if boring() {
+    if straight_wires() {
         return WirePath::Ortho(vec![from, to]);
     }
     if ortho {
@@ -13592,8 +13638,10 @@ mod lanes_render {
         LANES_OFF.with(|l| l.set(false));
         shot("graph-lanes-tidy", &mut g, &mut ed);
         set_boring(true);
+        set_straight_wires(true);
         ed.ortho_wires = false;
         shot("graph-boring", &mut g, &mut ed);
+        set_straight_wires(false);
         set_boring(false);
     }
 
@@ -13688,8 +13736,8 @@ mod boring_tests {
         set_boring(false);
     }
 
-    /// Boring mode: sockets sit ON the disc (no stalk), a side matte too,
-    /// and every noodle is one straight segment.
+    /// Boring mode: sockets sit ON the disc (no stalk), a side matte too;
+    /// the noodles stay curves until the straight style is on too.
     #[test]
     fn boring_sockets_sit_on_the_body_and_wires_are_straight() {
         let _m = MODE.lock().unwrap_or_else(|e| e.into_inner());
@@ -13721,8 +13769,17 @@ mod boring_tests {
             plain_wire_path(Pos2::ZERO, Pos2::new(50.0, 90.0), 1.0, false),
             cable_path(Pos2::ZERO, Pos2::new(50.0, 90.0), 1.0, 1.0, false),
         ] {
+            assert!(matches!(&w, WirePath::Curve(_)), "boring alone keeps the curve");
+        }
+        set_straight_wires(true);
+        for w in [
+            wire_path(Pos2::ZERO, Pos2::new(50.0, 90.0), 1.0, None, None, None, true),
+            plain_wire_path(Pos2::ZERO, Pos2::new(50.0, 90.0), 1.0, false),
+            cable_path(Pos2::ZERO, Pos2::new(50.0, 90.0), 1.0, 1.0, false),
+        ] {
             assert!(matches!(&w, WirePath::Ortho(p) if p.len() == 2), "not straight");
         }
+        set_straight_wires(false);
         set_boring(false);
         let p = rest_of(&g, &dirs, gr, 0, Pos2::ZERO, 1.0);
         assert!((p.y + R + STALK).abs() < 1e-3, "off again, the stalk is back: {p:?}");

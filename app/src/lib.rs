@@ -374,14 +374,18 @@ struct Prefs {
     graph_keys: Option<bool>,
     #[serde(default)]
     graph_legend: Option<bool>,
-    /// Graph wires as straight runs with rounded corners (its bar's "right
-    /// angles"), instead of curves.
+    /// LEGACY: the old "right angles" toggle. Read only to pick the first
+    /// `graph_noodles` for prefs saved before it existed.
     #[serde(default)]
     graph_ortho: Option<bool>,
-    /// Boring mode: one node shape (bars excepted), sockets on the body,
-    /// straight noodles (`editor::set_boring`).
+    /// Boring mode: one node shape (bars excepted), sockets on the body
+    /// (`editor::set_boring`). Says nothing about the noodles.
     #[serde(default)]
     graph_boring: Option<bool>,
+    /// The graph's noodle style: bendy, straight or elbow (its bar's
+    /// three buttons), independent of boring mode.
+    #[serde(default)]
+    graph_noodles: Option<editor::NoodleStyle>,
     /// The graph's range view (its bar's "ranges", shift+R): every
     /// noodle's first–last frame drawn on it.
     #[serde(default)]
@@ -532,6 +536,20 @@ struct Prefs {
     /// Max selected nodes (0 = unlimited). A hand thing.
     #[serde(default)]
     sel_cap: Option<usize>,
+}
+
+impl Prefs {
+    /// The noodle style; prefs from before the split read the old toggles
+    /// (old boring meant straight noodles, old right angles elbow).
+    fn noodle_style(&self) -> editor::NoodleStyle {
+        self.graph_noodles.unwrap_or(if self.graph_boring.unwrap_or(false) {
+            editor::NoodleStyle::Straight
+        } else if self.graph_ortho.unwrap_or(false) {
+            editor::NoodleStyle::Elbow
+        } else {
+            editor::NoodleStyle::Bendy
+        })
+    }
 }
 
 /// Gizmo write-back: drags ran on an EVALUATED copy; changed channels go
@@ -6422,7 +6440,7 @@ fn build_gfx_with(window: Arc<Window>, ctx: GpuContext, opts: &Options) -> anyho
     });
     if first_launch {
         prefs.seen_quickstart = Some(true);
-        prefs.graph_ortho.get_or_insert(true);
+        prefs.graph_noodles.get_or_insert(editor::NoodleStyle::Elbow);
         prefs.graph_wobble.get_or_insert(0.5);
         save_prefs(&prefs);
     }
@@ -16913,19 +16931,21 @@ impl Gfx {
                 self.prefs.graph_legend = Some(!legend);
                 save_prefs(&self.prefs);
             }
-            let ortho = self.prefs.graph_ortho.unwrap_or(false);
-            if ui
-                .selectable_label(ortho, egui::RichText::new("right angles").small())
-                .on_hover_text("draw the noodles as straight runs with rounded corners, never diagonal — dots become the corners")
-                .clicked()
-            {
-                self.prefs.graph_ortho = Some(!ortho);
-                save_prefs(&self.prefs);
+            let style = self.prefs.noodle_style();
+            for s in editor::NoodleStyle::ALL {
+                if ui
+                    .selectable_label(style == s, egui::RichText::new(s.label()).small())
+                    .on_hover_text(s.hint())
+                    .clicked()
+                {
+                    self.prefs.graph_noodles = Some(s);
+                    save_prefs(&self.prefs);
+                }
             }
             let boring = self.prefs.graph_boring.unwrap_or(false);
             if ui
                 .selectable_label(boring, egui::RichText::new("boring").small())
-                .on_hover_text("boring mode: every node one plain shape (bars excepted), inputs on the node instead of on stalks, straight noodles")
+                .on_hover_text("boring mode: every node one plain shape (bars excepted), inputs on the node instead of on stalks — any noodle style")
                 .clicked()
             {
                 self.prefs.graph_boring = Some(!boring);
@@ -19727,9 +19747,10 @@ impl Gfx {
                 // The graph's own strips, from its own bar's toggles.
                 self.node_editor.show_keys = self.prefs.graph_keys.unwrap_or(true);
                 self.node_editor.show_legend = self.prefs.graph_legend.unwrap_or(true);
-                let boring = self.prefs.graph_boring.unwrap_or(false);
-                editor::set_boring(boring);
-                self.node_editor.ortho_wires = self.prefs.graph_ortho.unwrap_or(false) && !boring;
+                editor::set_boring(self.prefs.graph_boring.unwrap_or(false));
+                let style = self.prefs.noodle_style();
+                editor::set_straight_wires(style == editor::NoodleStyle::Straight);
+                self.node_editor.ortho_wires = style == editor::NoodleStyle::Elbow;
                 self.node_editor.show_ranges = self.prefs.graph_ranges.unwrap_or(false);
                 self.node_editor.show_input_labels =
                     self.prefs.graph_input_labels.unwrap_or(true);
