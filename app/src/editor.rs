@@ -856,6 +856,16 @@ pub fn search_synonyms(cat: Option<NodeCat>, label: &str) -> &'static [&'static 
     }
 }
 
+/// An entry in the 3D menu's Mesh submenu.
+fn mesh(n: NodeEntry) -> NodeEntry {
+    NodeEntry { sub: Some("Mesh"), ..n }
+}
+
+/// A built-in shape as a Model.
+fn prim(s: engine::model3d::Shape) -> NodeKind {
+    NodeKind::Model3D(engine::graph::ModelParams::primitive(s))
+}
+
 pub fn node_catalog() -> Vec<NodeEntry> {
     use engine::field as fld;
     use engine::geo;
@@ -1337,6 +1347,17 @@ pub fn node_catalog() -> Vec<NodeEntry> {
         e(ThreeD, "Splat", false, |_| NodeKind::Splat(Default::default())),
         e(ThreeD, "Model", false, |_| NodeKind::Model3D(Default::default())),
         e(ThreeD, "Lamp", false, |_| NodeKind::Lamp3D(Default::default())),
+        e(ThreeD, "Sun", false, |_| {
+            NodeKind::Lamp3D(engine::graph::LampParams { kind: engine::nodes::neon::LampKind::Sun, ..Default::default() })
+        }),
+        // Blender's Add > Mesh, as Models for a Neon Render: a shot laid out
+        // before the real glTF assets come.
+        mesh(e(ThreeD, "Cube", false, |_| prim(engine::model3d::Shape::Cube))),
+        mesh(e(ThreeD, "UV Sphere", false, |_| prim(engine::model3d::Shape::Sphere))),
+        mesh(e(ThreeD, "Plane", false, |_| prim(engine::model3d::Shape::Plane))),
+        mesh(e(ThreeD, "Cylinder", false, |_| prim(engine::model3d::Shape::Cylinder))),
+        mesh(e(ThreeD, "Cone", false, |_| prim(engine::model3d::Shape::Cone))),
+        mesh(e(ThreeD, "Torus", false, |_| prim(engine::model3d::Shape::Torus))),
         e(ThreeD, "Neon Render", false, |_| NodeKind::NeonRender(Default::default())),
         e(Filter, "Defocus", false, |_| NodeKind::Defocus(DefocusParams::default())),
         e(Filter, "Glow", false, |_| NodeKind::Glow(GlowParams::default())),

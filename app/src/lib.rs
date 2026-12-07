@@ -4784,6 +4784,8 @@ struct Gfx {
     /// press of a manipulator drag (edits are measured from it).
     view3d_tool: imfram::view3d::Tool,
     view3d_press: Option<(u64, engine::scene3d::Xform)>,
+    /// Blender's modal G / R / S in the 3D view, while one runs.
+    view3d_modal: Option<view3dui::Modal>,
     /// This frame's reader instances and the slots they own (see
     /// `sync_time_maps`). Cached because every consumer would otherwise
     /// rebuild an engine graph to ask the same question.
@@ -6932,6 +6934,7 @@ fn build_gfx_with(window: Arc<Window>, ctx: GpuContext, opts: &Options) -> anyho
         view3d: HashMap::new(),
         view3d_tool: Default::default(),
         view3d_press: None,
+        view3d_modal: None,
         reader_slots: Vec::new(),
         cached_frames_shown: 0,
         view_alpha: false,
@@ -14710,6 +14713,8 @@ impl Gfx {
         self.sync_view_lock();
         // The viewer's 3D eye, for every engine graph built this pass.
         self.view3d_publish();
+        // A modal 3D transform's keys are its alone.
+        self.view3d_modal_input(&ctx);
         // Expressions typed into parameter fields: apply what the rows
         // queued last pass, publish which rows are expressions (`chanexpr`).
         let t = self.eval_tick();
@@ -15278,6 +15283,7 @@ impl Gfx {
             && self.patch.drag.is_none()
             && !self.eyedrop.busy()
             && !self.node_editor.sliding()
+            && self.view3d_modal.is_none()
             && self.egraph != self.undo_last
         {
             self.undo_stack.push(self.undo_last.clone());

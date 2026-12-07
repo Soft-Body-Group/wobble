@@ -18,10 +18,12 @@
 //! Axes are glTF's, which are wobble's: Y up, right-handed, metres.
 
 pub mod mesh;
+pub mod prim;
 pub mod read;
 pub mod rig;
 
 pub use mesh::{Bounds, Corner, Line, Model};
+pub use prim::Shape;
 pub use rig::{Clip, Rig};
 
 use std::collections::HashMap;

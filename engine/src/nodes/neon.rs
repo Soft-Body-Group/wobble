@@ -135,6 +135,8 @@ impl Default for Look {
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(default))]
 pub struct ModelParams {
+    /// A file, or one of the built-in shapes (then `path` is unused).
+    pub shape: model3d::Shape,
     pub path: String,
     pub xform: Xform,
     pub clip: ClipPick,
@@ -169,6 +171,7 @@ fn is_zero(v: &u64) -> bool {
 impl Default for ModelParams {
     fn default() -> Self {
         Self {
+            shape: model3d::Shape::File,
             path: String::new(),
             xform: Xform::default(),
             clip: ClipPick::First,
@@ -192,7 +195,11 @@ impl Default for ModelParams {
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(default))]
 pub struct LampParams {
+    pub kind: LampKind,
     pub translate: [f32; 3],
+    /// A sun's aim, Euler degrees as a Card's: it shines down its own -Z,
+    /// as Blender's does. Where it stands only places its handle.
+    pub rotate: [f32; 3],
     pub color: [f32; 3],
     pub intensity: f32,
     /// Where its light has fallen to nothing.
@@ -201,7 +208,32 @@ pub struct LampParams {
 
 impl Default for LampParams {
     fn default() -> Self {
-        Self { translate: [1.0, 1.0, 1.0], color: [1.0; 3], intensity: 2.0, radius: 5.0 }
+        Self {
+            kind: LampKind::Point,
+            translate: [1.0, 1.0, 1.0],
+            rotate: [-45.0, 30.0, 0.0],
+            color: [1.0; 3],
+            intensity: 2.0,
+            radius: 5.0,
+        }
+    }
+}
+
+/// A point light falls off to nothing at its radius; a sun is a direction,
+/// the same strength everywhere.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum LampKind {
+    #[default]
+    Point,
+    Sun,
+}
+
+impl LampParams {
+    /// Toward a sun, in the world (its local +Z).
+    pub fn toward(&self) -> Vec3 {
+        let r = crate::scene3d::rotation(self.rotate);
+        Vec3::new(r[0][2], r[1][2], r[2][2]).normalize_or(Vec3::Y)
     }
 }
 
@@ -399,6 +431,9 @@ numbers!(LampParams, LAMP_NAMES, p, [
     "color.b" => p.color[2];
     "intensity" => p.intensity;
     "radius" => p.radius;
+    "rotate.x" => p.rotate[0];
+    "rotate.y" => p.rotate[1];
+    "rotate.z" => p.rotate[2];
 ]);
 
 numbers!(NeonRenderParams, RENDER_NAMES, p, [
@@ -463,7 +498,19 @@ impl ModelParams {
         self.xform = Xform { translate: m.bounds.center().map(|c| -c * s), rotate: [0.0; 3], scale: [s; 3] };
     }
 
+    /// A built-in shape at a size the default Camera frames (a quarter of
+    /// Blender's), glowing in the look's colour (it has no vertex colours).
+    pub fn primitive(shape: model3d::Shape) -> Self {
+        let mut p = Self { shape, ..Default::default() };
+        p.xform.scale = [0.25; 3];
+        p.look.vertex_colors = false;
+        p
+    }
+
     pub fn load(&self) -> (Option<Arc<Model>>, Option<String>) {
+        if self.shape != model3d::Shape::File {
+            return (model3d::prim::model(self.shape, self.crease), None);
+        }
         model3d::load(&self.path, self.crease)
     }
 
@@ -610,9 +657,17 @@ impl NeonRenderParams {
             }
             for lamp in &l.lamps {
                 let p = &lamp[i];
-                let at = view.transform_point3(Vec3::from(p.translate));
                 let [r, g, b] = p.color.map(|c| c * p.intensity);
-                s.reflected.push(Reflected { at: at.extend(p.radius.max(1e-4)).to_array(), color: [r, g, b, 1.0] });
+                s.reflected.push(match p.kind {
+                    LampKind::Point => {
+                        let at = view.transform_point3(Vec3::from(p.translate));
+                        Reflected { at: at.extend(p.radius.max(1e-4)).to_array(), color: [r, g, b, 1.0] }
+                    }
+                    LampKind::Sun => {
+                        let to = view.transform_vector3(p.toward()).normalize_or(Vec3::Z);
+                        Reflected { at: to.extend(0.0).to_array(), color: [r, g, b, 2.0] }
+                    }
+                });
             }
             // Each sample a different place inside the pixel.
             let (jx, jy) = if n > 1 { (halton(i + 1, 2) - 0.5, halton(i + 1, 3) - 0.5) } else { (0.0, 0.0) };

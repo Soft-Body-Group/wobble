@@ -61,8 +61,11 @@ pub fn model_xform_channels() -> Vec<Channel> {
     model_channels().into_iter().take(9).collect()
 }
 
+/// A Lamp's place and aim, for the 3D view's manipulator.
 pub fn lamp_xform_channels() -> Vec<Channel> {
-    lamp_channels().into_iter().take(3).collect()
+    ["translate.x", "translate.y", "translate.z", "rotate.x", "rotate.y", "rotate.z"]
+        .map(|n| chan(LAMP_PREFIX, n))
+        .to_vec()
 }
 
 /// A row writer bound to one node's panel: the last slider touched is the
@@ -154,6 +157,24 @@ fn path_row(ui: &mut egui::Ui, node: u64, path: &mut String) -> bool {
     *path != before
 }
 
+/// A file, or one of the built-in shapes for laying a shot out.
+fn shape_row(ui: &mut egui::Ui, node: u64, p: &mut ModelParams) {
+    use engine::model3d::Shape;
+    ui.horizontal(|ui| {
+        ui.add_sized([widgets::LABEL_W, 18.0], egui::Label::new("shape"));
+        let was = p.shape;
+        egui::ComboBox::from_id_salt(("model-shape", node)).selected_text(p.shape.label()).show_ui(ui, |ui| {
+            for s in Shape::ALL {
+                ui.selectable_value(&mut p.shape, s, s.label());
+            }
+        });
+        // Built-in shapes have no vertex colours: glow in the look's.
+        if was == Shape::File && p.shape != Shape::File {
+            p.look.vertex_colors = false;
+        }
+    });
+}
+
 fn clip_row(ui: &mut egui::Ui, node: u64, p: &mut ModelParams, clips: &[String]) {
     ui.horizontal(|ui| {
         ui.add_sized([widgets::LABEL_W, 18.0], egui::Label::new("clip"));
@@ -234,9 +255,11 @@ pub fn model_panel(
             r.ui.weak("a picture wired into the Model's input fills the faces instead, through the UVs, as it is: no light or shading");
         }
         _ => {
+            shape_row(r.ui, node, p);
             // A model picked HERE is fitted to the default camera; one that
             // came with the setup keeps its place.
-            let picked = path_row(r.ui, node, &mut p.path);
+            let file = p.shape == engine::model3d::Shape::File;
+            let picked = file && path_row(r.ui, node, &mut p.path);
             let (m, _) = p.load();
             if picked {
                 // An action per object is a shot: all of it, once. Moves to
@@ -265,6 +288,10 @@ pub fn model_panel(
             r.xyz("translate", &mut p.xform.translate, 0.01, (-10.0, 10.0), "translate", false);
             r.xyz("rotate", &mut p.xform.rotate, 0.5, (-180.0, 180.0), "rotate", false);
             r.xyz("scale", &mut p.xform.scale, 0.01, (0.0, 4.0), "scale", true);
+            // A built-in shape has no clips and no objects to hide.
+            if !file {
+                return r.hud;
+            }
             clip_row(r.ui, node, p, &clips);
             r.ui.horizontal(|ui| {
                 ui.checkbox(&mut p.play, egui::RichText::new("play").small())
@@ -289,12 +316,38 @@ pub fn model_panel(
 }
 
 pub fn lamp_panel(ui: &mut egui::Ui, rcx: &mut RowCtx, p: &mut LampParams, ungang: &mut BTreeSet<String>) -> Option<HudSlider> {
+    use engine::nodes::neon::LampKind;
+    let node = rcx.node;
     let mut r = Rows { ui, rcx, prefix: LAMP_PREFIX, ungang, hud: None };
+    r.ui.horizontal(|ui| {
+        ui.add_sized([widgets::LABEL_W, 18.0], egui::Label::new("type"));
+        egui::ComboBox::from_id_salt(("lamp-kind", node))
+            .selected_text(match p.kind {
+                LampKind::Point => "point",
+                LampKind::Sun => "sun",
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut p.kind, LampKind::Point, "point")
+                    .on_hover_text("a light where it stands, falling off to nothing at its radius");
+                ui.selectable_value(&mut p.kind, LampKind::Sun, "sun")
+                    .on_hover_text("a direction: as strong everywhere, aimed by its rotation (down its -Z, as Blender's)");
+            });
+    });
     r.xyz("translate", &mut p.translate, 0.01, (-10.0, 10.0), "translate", false);
+    if p.kind == LampKind::Sun {
+        r.xyz("rotate", &mut p.rotate, 0.5, (-180.0, 180.0), "rotate", false);
+    }
     r.rgb("colour", &mut p.color, 1.0, "color");
     r.slider("intensity", &mut p.intensity, 0.0, 10.0, "intensity");
-    r.slider("radius", &mut p.radius, 0.01, 20.0, "radius");
-    r.ui.weak("glossy faces mirror it; gone at its radius");
+    match p.kind {
+        LampKind::Point => {
+            r.slider("radius", &mut p.radius, 0.01, 20.0, "radius");
+            r.ui.weak("glossy faces mirror it; gone at its radius");
+        }
+        LampKind::Sun => {
+            r.ui.weak("where it stands only places its handle; R in the 3D view aims it");
+        }
+    }
     r.hud
 }
 

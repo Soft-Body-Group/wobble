@@ -83,7 +83,8 @@ pub struct PlacedU {
 pub struct Reflected {
     /// Middle, radius.
     pub at: [f32; 4],
-    /// rgb; w 1 = a lamp (which also lights), 0 = a model (a ball).
+    /// rgb; w 1 = a lamp (which also lights), 0 = a model (a ball), 2 = a
+    /// sun (`at` is the way to it, unit length).
     pub color: [f32; 4],
 }
 
@@ -253,6 +254,11 @@ fn around(n: vec3f, at: vec3f) -> vec3f {
     for (var k = u32(F.scale.z); k < u32(F.scale.w); k++) {
         let r = reflected[k];
         if (r.color.w < 0.5) { continue; }
+        // A sun: a direction, no falloff, not held down with the lamps.
+        if (r.color.w > 1.5) {
+            lit += r.color.rgb * max(dot(n, r.at.xyz), 0.0);
+            continue;
+        }
         let to = r.at.xyz - at;
         let d = length(to);
         let fall = max(1.0 - d / r.at.w, 0.0);
@@ -296,7 +302,8 @@ fn shine(n: vec3f, at: vec3f) -> vec3f {
     for (var k = u32(F.scale.z); k < u32(F.scale.w); k++) {
         let r = reflected[k];
         if (r.color.w > 0.5) {
-            let to = normalize(vec3f(r.at.xy, r.at.z + D.mirror.x) - at);
+            var to = normalize(vec3f(r.at.xy, r.at.z + D.mirror.x) - at);
+            if (r.color.w > 1.5) { to = r.at.xyz; }
             let edge = cos(LAMP_SPREAD);
             let near = smoothstep(edge, mix(edge, 1.0, 0.5), dot(straight, to));
             total += held_down(r.color.rgb * LAMP_MIRROR, LAMP_MIRROR_CAP) * near;
