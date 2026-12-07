@@ -15901,6 +15901,12 @@ impl Gfx {
             self.prefs.keys = keymap::overrides();
             save_prefs(&self.prefs);
         }
+        // The key map (a strip's "all keys" cap): read-only, its "edit…"
+        // hands over to the keys… window.
+        keymap::key_map_window(&ctx, fullscreen);
+        if keymap::take_key_map_edit() {
+            self.keys_ui.open = true;
+        }
         if self.theme_ui.window(&ctx, fullscreen) {
             self.prefs.theme = theme::overrides();
             save_prefs(&self.prefs);
@@ -17083,6 +17089,14 @@ impl Gfx {
                 self.prefs.hud_keys = Some(!keys_on);
                 save_prefs(&self.prefs);
             }
+            let map_on = keymap::key_map_open() == Some(keymap::Scope::Viewer);
+            if ui
+                .selectable_label(map_on, egui::RichText::new("all keys").small())
+                .on_hover_text("every viewer key on a keyboard (hold a modifier for its chords)")
+                .clicked()
+            {
+                keymap::toggle_key_map(keymap::Scope::Viewer);
+            }
             // Only where the screen can go past white (an EDR swapchain).
             if self.config.color_space == wgpu::SurfaceColorSpace::ExtendedSrgb {
                 let hdr_on = self.prefs.hdr_hud.unwrap_or(true);
@@ -18101,6 +18115,7 @@ impl Gfx {
             let items = hudkeys::items(ui, &hud_key_list);
             let painter = ui.ctx().layer_painter(gizmo_layer).with_clip_rect(avail);
             let strip = hudkeys::TopStrip::new(&painter, area, &items);
+            keymap::strip_map_button(ui.ctx(), &strip, avail, keymap::Scope::Viewer);
             let hot = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| {
                 strip.row().expand(6.0).contains(p)
                     || (self.hud.keys_reveal > 0.3 && strip.fan(&painter).contains(p))
@@ -23190,6 +23205,7 @@ impl Gfx {
             egui::Id::new("props-keys"),
         ));
         let strip = hudkeys::TopStrip::new(&fg, area, &items);
+        keymap::strip_map_button(ui.ctx(), &strip, ui.clip_rect(), keymap::Scope::Props);
         let hot = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| {
             strip.row().expand(6.0).contains(p)
                 || (self.props_keys_reveal > 0.3 && strip.fan(&fg).contains(p))

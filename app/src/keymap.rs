@@ -2581,6 +2581,363 @@ pub fn quick_keyboard(ui: &mut egui::Ui, at: egui::Pos2, width: f32, picking: Op
 }
 
 // ---------------------------------------------------------------------------
+// The key map: every key's job in one pane, on the drawn keyboard. Opened
+// from the "all keys" cap at the end of a hotkey strip (viewer, graph,
+// curves, properties) or the viewer bar's "all keys" button. Read-only —
+// rebinding stays in the keys… window, one click away from its header.
+
+/// The pane the key map is showing, `None` while it is shut.
+static KEY_MAP: RwLock<Option<Scope>> = RwLock::new(None);
+/// Modifiers latched by clicking a modifier cap (held ones add to them).
+static KEY_MAP_MODS: RwLock<Modifiers> = RwLock::new(Modifiers::NONE);
+/// The key map's header asked for the keys… window.
+static KEY_MAP_EDIT: AtomicBool = AtomicBool::new(false);
+
+/// The strip's "all keys" cap (or a bar button) was clicked in `scope`:
+/// open the key map on that pane, or shut it if it is already showing it.
+pub fn toggle_key_map(scope: Scope) {
+    let mut m = KEY_MAP.write().unwrap();
+    *m = if *m == Some(scope) { None } else { Some(scope) };
+}
+
+/// The pane the key map shows, if it is up.
+pub fn key_map_open() -> Option<Scope> {
+    *KEY_MAP.read().unwrap()
+}
+
+/// The key map's "edit…" was clicked: the app opens the keys… window.
+pub fn take_key_map_edit() -> bool {
+    KEY_MAP_EDIT.swap(false, Ordering::Relaxed)
+}
+
+/// The "all keys" cap on a hotkey strip: its own small foreground area, so
+/// it takes the click whatever layer the strip is painted on, and it opens
+/// the key map on `scope`. Hidden when the cap would fall outside `clip`
+/// (a narrow pane already cutting the strip off).
+pub fn strip_map_button(ctx: &egui::Context, strip: &crate::hudkeys::TopStrip, clip: egui::Rect, scope: Scope) {
+    let r = strip.map_rect();
+    if !clip.contains_rect(r) {
+        return;
+    }
+    egui::Area::new(egui::Id::new(("all-keys", scope.title())))
+        .order(egui::Order::Foreground)
+        .fixed_pos(r.min)
+        .show(ctx, |ui| {
+            let (_, resp) = ui.allocate_exact_size(r.size(), egui::Sense::click());
+            strip.draw_map(ui.painter(), resp.hovered() || key_map_open() == Some(scope));
+            let resp = resp.on_hover_text(format!("every {} key, on a keyboard", scope.title()));
+            if resp.clicked() {
+                toggle_key_map(scope);
+            }
+        });
+}
+
+/// What a key does in the map's pane: a remappable action or a fixed
+/// gesture, with the colour of the pane it belongs to.
+struct MapEntry {
+    color: egui::Color32,
+    /// The whole label (the inspector line).
+    label: &'static str,
+    /// The part before any ':' / '(' / ' — ', for the cap's face.
+    short: String,
+    /// The pane's own key, not an app-wide one beneath it.
+    own: bool,
+}
+
+/// The panes whose keys also reach `scope`: the app's everywhere, paint's
+/// in the viewer (painting happens there).
+fn map_scopes(scope: Scope) -> Vec<Scope> {
+    match scope {
+        Scope::Viewer => vec![Scope::Viewer, Scope::Paint, Scope::App],
+        Scope::App => vec![Scope::App],
+        s => vec![s, Scope::App],
+    }
+}
+
+/// Which fixed gestures belong to `scope`, by their label's lead word.
+/// The drag-rate row works in every pane that drags a value.
+fn fixed_in(scope: Scope, f: &Fixed) -> bool {
+    let l = f.label;
+    let lead = |p: &[&str]| p.iter().any(|x| l.starts_with(x));
+    l.starts_with("drag rate")
+        || match scope {
+            Scope::Viewer => lead(&["viewer", "roto", "3D view", "paint"]),
+            Scope::Graph => lead(&["graph"]),
+            Scope::Props => lead(&["rgb slider", "x/y slider", "slider"]),
+            _ => false,
+        }
+}
+
+fn short_label(l: &str) -> String {
+    let mut end = l.len();
+    for pat in [":", " (", " — ", " / "] {
+        if let Some(i) = l.find(pat) {
+            end = end.min(i);
+        }
+    }
+    l[..end].trim().to_string()
+}
+
+/// Every job `key` does in `scope` with exactly `mods` held.
+fn map_entries(scope: Scope, key: Key, mods: Modifiers) -> Vec<MapEntry> {
+    let scopes = map_scopes(scope);
+    let mut out = Vec::new();
+    for s in &scopes {
+        for d in DEFS.iter().filter(|d| d.scope == *s) {
+            let hit = chords(d.act)
+                .into_iter()
+                .any(|b| (b.key == key || d.also == Some(key)) && norm(b.mods) == mods);
+            if hit {
+                out.push(MapEntry {
+                    color: s.color(),
+                    label: d.label,
+                    short: short_label(d.label),
+                    own: *s == scope,
+                });
+            }
+        }
+    }
+    for f in FIXED.iter().filter(|f| fixed_in(scope, f)) {
+        if f.key == Some(key) && norm(f.mods) == mods {
+            out.push(MapEntry {
+                color: fixed_color(),
+                label: f.label,
+                short: short_label(f.label),
+                own: true,
+            });
+        }
+    }
+    // The pane's own keys first: they win under the pointer.
+    out.sort_by_key(|e| !e.own);
+    out
+}
+
+/// Modifier-only gestures in `scope` with exactly `mods` held (alt-drag,
+/// ctrl-drag…): the foot line, since they have no key cap of their own.
+fn map_gestures(scope: Scope, mods: Modifiers) -> Vec<&'static Fixed> {
+    if mods == Modifiers::NONE {
+        return Vec::new();
+    }
+    FIXED
+        .iter()
+        .filter(|f| f.key.is_none() && norm(f.mods) == mods)
+        .filter(|f| fixed_in(scope, f) || f.label.starts_with("pan") || f.label.starts_with("drag-zoom") || f.label.starts_with("dolly"))
+        .collect()
+}
+
+/// Up to `rows` lines of `text` across `w`, the last cut with an ellipsis.
+fn wrap_label(
+    ui: &egui::Ui,
+    text: &str,
+    col: egui::Color32,
+    w: f32,
+    size: f32,
+    rows: usize,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::single_section(
+        text.to_string(),
+        egui::TextFormat::simple(egui::FontId::proportional(size), col),
+    );
+    job.wrap = egui::text::TextWrapping {
+        max_width: w,
+        max_rows: rows,
+        break_anywhere: false,
+        overflow_character: Some('\u{2026}'),
+    };
+    job.halign = egui::Align::Center;
+    ui.painter().layout_job(job)
+}
+
+/// The key map window: the pane picker and the held modifiers on top, the
+/// keyboard with each cap's job written across it, then the hovered cap's
+/// every job in full. Call once a frame; draws nothing while shut.
+pub fn key_map_window(ctx: &egui::Context, fullscreen: bool) {
+    let Some(scope) = key_map_open() else { return };
+    if fullscreen {
+        return;
+    }
+    let held = ctx.input(|i| norm(i.modifiers));
+    let latched = *KEY_MAP_MODS.read().unwrap();
+    let mods = norm(held | latched);
+    let rows = keyboard_rows();
+    let width = (ctx.content_rect().width() - 80.0).clamp(560.0, 1180.0);
+    let s = width / board_size(&rows).x;
+    let ts = s * KB_SCALE;
+    let mut open = true;
+    let mut pick = scope;
+    let mut toggle_mod: Option<ModKey> = None;
+    let mut clear_mods = false;
+    egui::Window::new("all keys")
+        .id(egui::Id::new("key-map-window"))
+        .open(&mut open)
+        .resizable(false)
+        .collapsible(false)
+        .default_pos(ctx.content_rect().center() - egui::vec2(width * 0.5, 200.0))
+        .show(ctx, |ui| {
+            ui.set_width(width);
+            ui.horizontal(|ui| {
+                for sc in [Scope::Viewer, Scope::Graph, Scope::Curves, Scope::Props, Scope::App] {
+                    let t = egui::RichText::new(sc.title()).color(sc.color());
+                    if ui.selectable_label(pick == sc, t).clicked() {
+                        pick = sc;
+                    }
+                }
+                ui.add_space(10.0);
+                let names = [
+                    (mods.command, "⌘"),
+                    (mods.ctrl, "ctrl"),
+                    (mods.alt, "alt"),
+                    (mods.shift, "shift"),
+                ];
+                let on: Vec<&str> = names.iter().filter(|(b, _)| *b).map(|(_, n)| *n).collect();
+                if on.is_empty() {
+                    ui.weak("no modifiers: hold shift / ctrl / alt / ⌘, or click one below");
+                } else {
+                    ui.strong(on.join(" + "));
+                    if latched != Modifiers::NONE && ui.small_button("release").clicked() {
+                        clear_mods = true;
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("edit…").on_hover_text("rebind keys in the keys window").clicked() {
+                        KEY_MAP_EDIT.store(true, Ordering::Relaxed);
+                    }
+                });
+            });
+            let (board, _) = ui.allocate_exact_size(board_size(&rows) * s, egui::Sense::hover());
+            let mut hovered: Option<(String, Vec<MapEntry>)> = None;
+            for (ri, row) in rows.iter().enumerate() {
+                for (ci, cap) in row.iter().enumerate() {
+                    let r0 = cap_rect(&rows, ri, ci);
+                    let r = egui::Rect::from_min_size(board.min + r0.min.to_vec2() * s, r0.size() * s);
+                    let id = ui.id().with(("key-map-cap", ri, ci));
+                    let sense = if cap.modifier.is_some() { egui::Sense::click() } else { egui::Sense::hover() };
+                    let resp = ui.interact(r, id, sense);
+                    let entries = cap.key.map(|k| map_entries(pick, k, mods)).unwrap_or_default();
+                    let mod_on = cap.modifier.is_some_and(|m| mod_in(mods, m));
+                    let own = entries.first().filter(|e| e.own).map(|e| e.color);
+                    let dead = cap.key.is_none() && cap.modifier.is_none();
+                    let mut fill = if dead {
+                        theme::lift(theme::key_cap(), -22)
+                    } else if mod_on {
+                        mix(theme::key_cap(), theme::text(), 0.35)
+                    } else if let Some(e) = entries.first() {
+                        mix(theme::key_cap(), e.color, if own.is_some() { 0.30 } else { 0.14 })
+                    } else {
+                        theme::lift(theme::key_cap(), -13)
+                    };
+                    if resp.hovered() && !dead {
+                        fill = mix(fill, egui::Color32::WHITE, 0.10);
+                    }
+                    let stroke = match entries.first() {
+                        Some(e) if e.own => egui::Stroke::new(1.0, mix(theme::border(), e.color, 0.7)),
+                        _ if mod_on => egui::Stroke::new(1.6, theme::text_strong()),
+                        _ => egui::Stroke::new(1.0, theme::border()),
+                    };
+                    let painter = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+                    painter.rect_filled(r, 4.0 * ts, fill);
+                    painter.rect_stroke(r, 4.0 * ts, stroke, egui::StrokeKind::Inside);
+                    let lab_col = if dead { theme::text_weak() } else { theme::text() };
+                    if entries.is_empty() {
+                        let size = if cap.label.chars().count() > 1 { 9.5 } else { 13.0 };
+                        let col = if mod_on { theme::text_hot() } else { lab_col };
+                        painter.text(
+                            r.center(),
+                            egui::Align2::CENTER_CENTER,
+                            cap.label,
+                            egui::FontId::proportional((size * ts).max(8.0)),
+                            col,
+                        );
+                    } else {
+                        painter.text(
+                            r.min + egui::vec2(3.0, 2.0),
+                            egui::Align2::LEFT_TOP,
+                            cap.label,
+                            egui::FontId::proportional((8.0 * ts).max(8.0)),
+                            lab_col,
+                        );
+                        if entries.len() > 1 {
+                            painter.text(
+                                egui::pos2(r.max.x - 3.0, r.min.y + 2.0),
+                                egui::Align2::RIGHT_TOP,
+                                format!("+{}", entries.len() - 1),
+                                egui::FontId::proportional((7.5 * ts).max(8.0)),
+                                theme::text_weak(),
+                            );
+                        }
+                        let e = &entries[0];
+                        let col = if e.own { theme::text_strong() } else { theme::text() };
+                        let size = (6.5 * ts).clamp(8.0, 11.0);
+                        let g = wrap_label(ui, &e.short, col, r.width() - 6.0, size, 2);
+                        let pos = egui::pos2(r.center().x - g.size().x * 0.5, r.max.y - g.size().y - 2.0);
+                        painter.galley(pos, g, col);
+                    }
+                    if resp.hovered() && cap.key.is_some() {
+                        hovered = Some((cap.key.map(|k| k.symbol_or_name().to_string()).unwrap_or_default(), entries));
+                    }
+                    if resp.clicked() {
+                        toggle_mod = cap.modifier;
+                    }
+                }
+            }
+            // The inspector: instant, as in the keys window.
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(board.width(), 92.0), egui::Sense::hover());
+            ui.painter().rect_filled(rect, 4.0, theme::raised_fill());
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink(8.0)), |ui| {
+                ui.set_clip_rect(rect);
+                match hovered {
+                    Some((name, entries)) => {
+                        ui.horizontal(|ui| {
+                            ui.strong(name);
+                            if entries.is_empty() {
+                                ui.weak(format!("does nothing in the {}", pick.title()));
+                            }
+                        });
+                        for e in entries.iter().take(4) {
+                            ui.horizontal(|ui| {
+                                scope_dot(ui, e.color);
+                                ui.add(egui::Label::new(e.label).truncate().selectable(false));
+                            });
+                        }
+                    }
+                    None => {
+                        let g = map_gestures(pick, mods);
+                        if g.is_empty() {
+                            ui.weak("hover a key for its whole description");
+                            ui.weak("a bright cap is this pane's own key, a faint one an app-wide key");
+                        } else {
+                            for f in g.iter().take(4) {
+                                ui.horizontal(|ui| {
+                                    scope_dot(ui, fixed_color());
+                                    ui.strong(f.how);
+                                    ui.add(egui::Label::new(f.label).truncate().selectable(false));
+                                });
+                            }
+                        }
+                    }
+                }
+            });
+        });
+    if clear_mods {
+        *KEY_MAP_MODS.write().unwrap() = Modifiers::NONE;
+    }
+    if let Some(m) = toggle_mod {
+        let mut l = KEY_MAP_MODS.write().unwrap();
+        match m {
+            ModKey::Cmd => l.command = !l.command,
+            ModKey::Shift => l.shift = !l.shift,
+            ModKey::Alt => l.alt = !l.alt,
+            ModKey::Ctrl => l.ctrl = !l.ctrl,
+        }
+    }
+    let mut m = KEY_MAP.write().unwrap();
+    *m = if open { Some(pick) } else { None };
+    if !open {
+        *KEY_MAP_MODS.write().unwrap() = Modifiers::NONE;
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The keys… window.
 
 enum Capture {

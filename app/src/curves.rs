@@ -2076,6 +2076,7 @@ impl CurveEditor {
                 ("shift-drag".to_string(), "lock to the axis you pull".to_string(), false),
             ];
             let strip = crate::hudkeys::TopStrip::new(&painter, rect, &items);
+            crate::keymap::strip_map_button(ui.ctx(), &strip, painter.clip_rect(), crate::keymap::Scope::Curves);
             let hot = self.drag.is_none()
                 && pointer.is_some_and(|p| {
                     strip.row().expand(6.0).contains(p)

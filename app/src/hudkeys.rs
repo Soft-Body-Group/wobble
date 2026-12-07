@@ -53,7 +53,14 @@ pub fn items(ui: &egui::Ui, keys: &[HudKey]) -> Vec<(String, String, bool)> {
 /// are read ON TOP of it.
 pub struct TopStrip {
     caps: Vec<(Rect, String, String, bool)>,
+    /// The trailing "all keys" cap, a gap past the last one: the button
+    /// that opens the whole keyboard (`keymap::strip_map_button`). Not part
+    /// of [`TopStrip::row`], so it does not fan words out.
+    map: Rect,
 }
+
+/// The map cap's text.
+pub const MAP_CAP: &str = "all keys";
 
 /// How far below the top edge the caps sit.
 const TOP_Y: f32 = 14.0;
@@ -84,7 +91,43 @@ impl TopStrip {
                 (r, k.clone(), label.clone(), *lit)
             })
             .collect();
-        Self { caps }
+        let w = painter
+            .layout_no_wrap(MAP_CAP.to_string(), cap_font, egui::Color32::WHITE)
+            .size()
+            .x
+            + 10.0;
+        let gap = if items.is_empty() { 0.0 } else { 6.0 };
+        let map = Rect::from_min_size(egui::pos2(x + gap, y), egui::vec2(w, CAP_H));
+        Self { caps, map }
+    }
+
+    /// The "all keys" cap's rect.
+    pub fn map_rect(&self) -> Rect {
+        self.map
+    }
+
+    /// The "all keys" cap: dashed-feeling outline, brighter when hovered or
+    /// while the keyboard it opens is up.
+    pub fn draw_map(&self, painter: &egui::Painter, hot: bool) {
+        let (fg, bg) = if hot {
+            (egui::Color32::WHITE, egui::Color32::from_gray(0x30))
+        } else {
+            (egui::Color32::from_gray(0xd4), egui::Color32::from_black_alpha(140))
+        };
+        painter.rect(
+            self.map,
+            CAP_H * 0.5,
+            bg,
+            egui::Stroke::new(1.0, fg.gamma_multiply(if hot { 1.0 } else { 0.7 })),
+            egui::StrokeKind::Outside,
+        );
+        painter.text(
+            self.map.center(),
+            egui::Align2::CENTER_CENTER,
+            MAP_CAP,
+            egui::FontId::monospace(TEXT),
+            fg,
+        );
     }
 
     /// The row of caps (what hovering reveals the words from).

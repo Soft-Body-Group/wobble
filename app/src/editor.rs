@@ -9637,6 +9637,7 @@ impl NodeEditor {
             ];
             let strip = crate::hudkeys::TopStrip::new(&painter, rect, &items);
             strip.draw_caps(&painter);
+            km::strip_map_button(ui.ctx(), &strip, painter.clip_rect(), km::Scope::Graph);
             let hot = self.drag.is_none()
                 && resp.hovered()
                 && pointer.is_some_and(|p| {
