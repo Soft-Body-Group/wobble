@@ -216,7 +216,7 @@ fn a_lamp_lights_the_side_it_is_on() {
     let mut r = plain();
     r.ambient = [0.0; 3];
     let c = cube("t-lamp", [1.0; 3], [1.0; 3], [0.0; 3], 1.0, -1);
-    let lamp = LampParams { translate: [0.0, 0.0, 2.0], intensity: 1.0, color: [1.0, 0.5, 0.0], radius: 10.0 };
+    let lamp = LampParams { translate: [0.0, 0.0, 2.0], intensity: 1.0, color: [1.0, 0.5, 0.0], radius: 10.0, ..Default::default() };
     let lit = render(&graph(r.clone(), vec![NodeKind::Model3D(c.clone()), NodeKind::Lamp3D(lamp)]), &|_, _| None);
     let Some(lit) = lit else { return };
     let p = px(&lit, W / 2, H / 2);
@@ -232,7 +232,7 @@ fn a_glossy_face_mirrors_a_lamp() {
     r.ambient = [0.0; 3];
     let mut c = cube("t-gloss", [1.0; 3], [0.0; 3], [0.0; 3], 1.0, -1);
     c.look.reflections = 1.0;
-    let lamp = LampParams { translate: [0.0, 0.0, 2.0], intensity: 2.0, color: [0.0, 1.0, 0.0], radius: 10.0 };
+    let lamp = LampParams { translate: [0.0, 0.0, 2.0], intensity: 2.0, color: [0.0, 1.0, 0.0], radius: 10.0, ..Default::default() };
     let Some(img) = render(&graph(r, vec![NodeKind::Model3D(c), NodeKind::Lamp3D(lamp)]), &|_, _| None) else { return };
     let p = px(&img, W / 2, H / 2);
     // Straight on: 0.3 of its 2, times 0.6 square to the view.
