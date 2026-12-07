@@ -15,7 +15,7 @@ drawn strong. Plain words for the people using wobble, not commit messages.
 - **Quick create**: moved to shift+Tab. ctrl+Tab shows every key and the node it adds, click one to assign it.
 - **Tab search**: names from other tools find the wobble node (roto finds Spline, merge finds Blend).
 - **Keyboard map**: an "all keys" cap on each key strip shows the pane's keys.
-- **Graph**: a slow node wears a red outline of its own icon, a viewed node wears two rings.
+- **Graph**: a slow node wears a red outline of its own icon. A viewed node wears a bright wavy ring, a sine wave for A and a square wave for B.
 - **Graph**: every node labels its inputs (shift+L hides them). Nodes with more than 3 inputs draw as a bar.
 - **Graph**: node look and noodle style are separate settings, noodles bendy, straight or elbow.
 - **Graph**: tap . or double-click a wire for a dot, pull a noodle out of a dot by its handle.
