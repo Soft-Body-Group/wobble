@@ -533,10 +533,25 @@ fn use_bonus(uses: u32) -> i32 {
 /// tie (the sort is stable).
 /// Returns the list and how many matched in all, so the popup can say how
 /// much it is not showing.
+#[cfg(test)]
 pub fn rank_search<T>(
     all: Vec<(String, T)>,
     q: &str,
     uses: &std::collections::BTreeMap<String, u32>,
+) -> (Vec<(String, T)>, usize) {
+    rank_search_with(all, q, uses, |_, _| &[])
+}
+
+/// [`rank_search`], with each row's quiet synonyms ([`search_synonyms`]):
+/// a row its own name misses can still be found by one of them. A synonym
+/// hit sits half a tier below a name hit of the same kind (an exact
+/// synonym under an exact name, above a name that merely starts with the
+/// query) and is never fuzzy.
+pub fn rank_search_with<T>(
+    all: Vec<(String, T)>,
+    q: &str,
+    uses: &std::collections::BTreeMap<String, u32>,
+    synonyms: impl Fn(&str, &T) -> &'static [&'static str],
 ) -> (Vec<(String, T)>, usize) {
     let used = |n: &str| uses.get(n).copied().unwrap_or(0);
     let q = q.trim().to_lowercase();
@@ -561,14 +576,36 @@ pub fn rank_search<T>(
             let tier = if low == q {
                 0
             } else if low.starts_with(&q) {
-                1
-            } else if low.contains(&q) {
                 2
+            } else if low.contains(&q) {
+                4
             } else {
-                3
+                6
             };
-            let score = fuzzy_score(&n, &tight)? + use_bonus(used(&n));
-            Some((tier, -score, n, t))
+            let named = fuzzy_score(&n, &tight).map(|s| (tier, s));
+            // The best synonym, on letters alone: spaces do not count on
+            // either side, so "pop force" and "popforce" both find it.
+            let alias = synonyms(&n, &t)
+                .iter()
+                .filter_map(|a| {
+                    let a: String = a.chars().filter(|c| !c.is_whitespace()).collect();
+                    let tier = if a == tight {
+                        1
+                    } else if a.starts_with(&tight) {
+                        3
+                    } else if a.contains(&tight) {
+                        5
+                    } else {
+                        return None;
+                    };
+                    Some((tier, fuzzy_score(&a, &tight)?))
+                })
+                .min_by_key(|&(tier, s)| (tier, -s));
+            let (tier, score) = match (named, alias) {
+                (Some(a), Some(b)) => if (b.0, -b.1) < (a.0, -a.1) { b } else { a },
+                (a, b) => a.or(b)?,
+            };
+            Some((tier, -(score + use_bonus(used(&n))), n, t))
         })
         .collect();
     hits.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
@@ -684,6 +721,139 @@ pub fn search_aliases() -> Vec<NodeEntry> {
             })
         }),
     ]
+}
+
+/// Quiet Tab-search synonyms: names a node goes by in other compositing and
+/// procedural tools, so a hand that types the word it already knows still
+/// lands on the node that does the job. The hit SHOWS the node's own name
+/// (nothing new appears in any list), and a synonym ranks just below a
+/// literal match of the same strength, so it never displaces a node that
+/// really is called that. Literal only (whole word, start or substring,
+/// spaces ignored): fuzzy over synonyms would put the whole catalog behind
+/// every three letters. Keyed by category as well as label, because a
+/// label can mean different things in different graphs (a Render that
+/// writes files, a Render that draws particles).
+pub fn search_synonyms(cat: Option<NodeCat>, label: &str) -> &'static [&'static str] {
+    use NodeCat::*;
+    let Some(cat) = cat else { return &[] };
+    match (cat, label) {
+        // --- source ---
+        (Source, "Load") => &["read", "file", "import", "image", "footage"],
+        (Source, "Blank") => &["constant", "colour", "color", "solid", "fill"],
+        (Source, "Gradient") => &["ramp", "radial"],
+        (Source, "Noise") => &["perlin", "fractal noise", "turbulent noise", "anti-aliased noise", "unified noise", "simplex", "worley"],
+        (Source, "Text") => &["font", "type", "title"],
+        (Source, "Particles") => &["particle system", "pop network", "emitter", "particle sim"],
+        // --- transform ---
+        (Transform | GeoModify | FieldWarp | Sdf, "Transform") => &["xform", "translate", "move", "rotate", "scale", "position"],
+        (Transform, "Reformat") => &["resize", "format", "scale image"],
+        (Transform, "CornerPin") => &["corner pin 2d", "pin", "four corner"],
+        (Transform, "UV Warp") => &["stmap", "uv map", "remap uv"],
+        (Transform, "VectorWarp") => &["idistort", "displace", "vector displace"],
+        (Transform, "Warp") => &["spline warp", "morph"],
+        (Transform, "FlipFlop") => &["flip", "flop"],
+        (Transform, "Lens Distortion") => &["lens distort", "undistort", "barrel"],
+        (Transform, "Compare") => &["wipe", "a/b", "split screen"],
+        // --- colour ---
+        (Colour, "Grade") => &["colour correct", "color correct", "levels", "lift gamma gain", "cdl", "bright", "exposure"],
+        (Colour, "Mult") => &["multiply", "gain"],
+        (Colour, "Curve") => &["colour lookup", "color lookup", "lookup", "curves", "colour curve"],
+        (Colour, "Saturation") => &["desaturate", "monochrome", "mono", "greyscale", "grayscale"],
+        (Colour, "HueRotate") => &["hue shift", "hsv", "hue"],
+        (Colour, "LUT") => &["cube", "3d lut", "vector field", "file transform"],
+        (Colour, "Rolloff") => &["soft clip"],
+        (Colour, "Tone Map") => &["tonemap", "display transform"],
+        (Colour, "Reorder") => &["shuffle", "swizzle", "swap channels", "channel shuffle"],
+        (Utility, "Expression") => &["expr", "pixel expression"],
+        (Utility, "Burnin") => &["slate", "timecode", "burn in", "label"],
+        // --- filter ---
+        (Filter, "Blur") => &["gaussian", "soften"],
+        (Filter, "Grain") => &["film grain", "add grain"],
+        (Filter, "Defocus") => &["z defocus", "bokeh", "lens blur", "depth of field", "dof"],
+        (Filter, "Glow") => &["bloom"],
+        (Filter, "Godrays") => &["god rays", "light rays", "sun rays", "volumetric rays"],
+        (Filter, "Lens Flare") => &["flare"],
+        (Filter, "Glint") => &["star filter", "starburst", "sparkle"],
+        (Filter, "Convolve") => &["kernel", "custom filter"],
+        (Filter, "EdgeDetect") => &["sobel", "edges", "laplacian"],
+        (Filter, "Diffuse") => &["haze", "mist", "diffusion filter"],
+        (Filter, "Lightwrap") => &["light wrap"],
+        (Filter, "Median") => &["despeckle"],
+        // --- matte ---
+        (Matte, "Spline") => &["roto", "rotoshape", "bezier", "mask shape", "garbage matte"],
+        (Matte, "Keyer") => &["hue keyer", "hsv key", "colour key", "color key", "secondary"],
+        (Matte, "ScreenKey") => &["green screen", "blue screen", "chroma key", "difference key"],
+        (Matte, "LumaKey") => &["luminance key", "luma keyer"],
+        (Matte, "Despill") => &["spill suppress", "spill"],
+        (Matte, "MatteIn") => &["copy alpha", "copy", "set alpha"],
+        (Matte, "Mask") => &["stencil", "matte multiply"],
+        (Matte, "MatteCombine") => &["channel merge", "matte merge", "matte ops"],
+        (Matte, "Dilate") => &["erode", "filter erode", "choke", "grow", "shrink", "min max"],
+        // --- composite ---
+        (Composite, "Blend") => &["merge", "over", "under", "plus", "screen", "composite", "comp", "stack"],
+        (Composite, "Mix") => &["dissolve", "crossfade", "cross dissolve", "key mix"],
+        (Composite, "Layer") => &["layers", "layer stack", "precomp stack"],
+        (Composite, "Recombine") => &["shuffle copy", "channel copy"],
+        // --- time ---
+        (Time, "Slip") => &["time offset", "offset"],
+        (Time, "Speed") => &["retime", "time stretch"],
+        (Time, "Time Curve") => &["time warp", "timewarp"],
+        (Time, "Freeze") => &["frame hold", "hold", "still"],
+        (Time, "Time Range") => &["frame range", "trim", "time shift"],
+        (Time, "Rifetime") => &["optical flow retime", "oflow", "frame interpolation"],
+        // --- 3D ---
+        (ThreeD, "Render3D") => &["scanline render", "render 3d", "scanline"],
+        (ThreeD, "Blend 3D") => &["scene", "merge 3d"],
+        (ThreeD, "Card") => &["card 3d", "plane"],
+        (ThreeD, "Env") => &["environment", "latlong", "sky dome"],
+        (ThreeD, "Lamp") => &["light", "point light"],
+        (ThreeD, "Model") => &["read geo", "geometry", "obj", "fbx", "alembic", "mesh"],
+        (ThreeD, "CameraTrack") => &["camera tracker", "matchmove", "solve camera"],
+        (ThreeD, "Splat") => &["gaussian splat", "3dgs"],
+        // --- utility ---
+        (Utility, "Render") => &["write", "output", "file out", "rop"],
+        (Utility, "Bake") => &["precomp", "cache", "write and read"],
+        (Utility, "Paint") => &["roto paint", "rotopaint", "clone", "brush"],
+        (Utility, "Tracker") => &["track", "point tracker"],
+        (Utility, "PlanarTrack") => &["planar tracker"],
+        (Utility, "ChannelSelect") => &["shuffle", "layer select", "aov"],
+        (Utility, "Breakout") => &["split layers", "aovs"],
+        (Utility, "Shader") => &["pixel shader", "wgsl", "kernel shader"],
+        (Utility, "Switch") => &["which", "choose"],
+        // --- geometry ---
+        (GeoCombine, "Instance") => &["copy to points", "copy stamp"],
+        (GeoSimulate, "Rigid Body") => &["rbd", "rigid body solver"],
+        (GeoSimulate, "Soft Body") => &["cloth", "jelly"],
+        (GeoSimulate, "Physics") => &["solver", "dop network", "simulation"],
+        (GeoSimulate, "Particles") => &["pop network", "particle system"],
+        (GeoCreate, "Polygon") => &["ngon"],
+        (GeoCreate, "Spline") => &["curve", "bezier"],
+        // --- field (noise graph) ---
+        (FieldPattern, "fBm") => &["fractal", "perlin", "anti-aliased noise", "turbulent noise", "unified noise", "noise"],
+        (FieldPattern, "Voronoi") => &["worley", "cellular", "voronoise"],
+        (FieldPattern, "Coord") => &["uv", "position", "texture coordinates"],
+        (FieldMath, "Mix") => &["lerp", "blend"],
+        (FieldMath, "Remap") => &["fit", "fit range"],
+        (FieldMath, "Curve") => &["ramp", "lookup"],
+        (FieldMath, "Bias Gain") => &["bias", "gain"],
+        (FieldWarp, "Warp") => &["domain warp", "displace"],
+        // --- SDF ---
+        (Sdf, "Combine") => &["union", "subtract", "intersect", "smooth union", "boolean"],
+        (Sdf, "Shell") => &["onion", "outline"],
+        (Sdf, "Offset") => &["round", "inflate"],
+        // --- particles ---
+        (Particles, "Emit") => &["emitter", "pop source", "birth", "spawn"],
+        (Particles, "Gravity") => &["pop force", "force"],
+        (Particles, "Radial") => &["radial force", "push"],
+        (Particles, "Vortex") => &["pop axis force", "axis force", "swirl"],
+        (Particles, "Drag") => &["pop drag", "friction"],
+        (Particles, "Turbulence") => &["pop wind", "wind", "curl noise", "noise force"],
+        (Particles, "Kill") => &["pop kill", "delete", "death"],
+        (Particles, "Attractor") => &["pop attract", "attract"],
+        (Particles, "Merge") => &["pop merge"],
+        (Particles, "Render") => &["pop render", "draw particles"],
+        _ => &[],
+    }
 }
 
 pub fn node_catalog() -> Vec<NodeEntry> {
@@ -11949,10 +12119,11 @@ impl NodeEditor {
                         // Empty, the most-used few; typed, the best few
                         // (usage lifting close matches) — see `rank_search`. A whole catalog under the
                         // field ran the full height of the screen.
-                        let (shown, total) = rank_search(
+                        let (shown, total) = rank_search_with(
                             all.into_iter().map(|(n, k, c, s)| (n, (k, c, s))).collect(),
                             &q,
                             &self.use_counts,
+                            |n, (_, c, _)| search_synonyms(*c, n),
                         );
                         if shown.is_empty() {
                             ui.weak(if q.is_empty() { "type to search" } else { "no match" });
